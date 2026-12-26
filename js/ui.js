@@ -116,8 +116,7 @@ function renderPersonal(container) {
         </label>
         <label>Inicio: <input id="inc-inicio" type="date" required /></label>
         <label>Fin: <input id="inc-fin" type="date" required /></label>
-        <label>Detalle: <input id="inc-detalle" /></label>
-        <label>Comprobante (Incapacidad): <input id="inc-file" type="file" accept=".pdf,image/*" /></label>
+        <label>Detalle / Folio: <input id="inc-detalle" placeholder="Folio de incapacidad o motivo" /></label>
         <button class="btn-primary" type="submit">Enviar solicitud</button>
       </form>
       <div id="inc-msg" class="muted" style="margin-top:8px;"></div>
@@ -127,11 +126,11 @@ function renderPersonal(container) {
       <h3>Incidencias (${appState.incidencias.length})</h3>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Staff</th><th>Tipo</th><th>Fechas</th><th>Estado</th><th>Acción</th></tr></thead>
+          <thead><tr><th>Staff</th><th>Tipo</th><th>Fechas</th><th>Detalle</th><th>Estado</th><th>Acción</th></tr></thead>
           <tbody>
             ${appState.incidencias.map((inc) => `
               <tr>
-                <td>${inc.staffId}</td><td>${inc.tipo}</td><td>${inc.fechaInicio} → ${inc.fechaFin}</td><td>${inc.estado}</td>
+                <td>${inc.staffId}</td><td>${inc.tipo}</td><td>${inc.fechaInicio} → ${inc.fechaFin}</td><td>${inc.detalle || "-"}</td><td>${inc.estado}</td>
                 <td>${esGestor ? `
                   <button data-act="ok" data-id="${inc.id}" data-tipo="${inc.tipo}">${inc.tipo === "incapacidad" ? "Validar" : "Autorizar"}</button>
                   ${inc.tipo !== "incapacidad" ? `<button data-act="no" data-id="${inc.id}" data-tipo="${inc.tipo}">Denegar</button>` : ""}
@@ -154,10 +153,13 @@ function renderPersonal(container) {
     const msg = container.querySelector("#inc-msg");
     try {
       await crearSolicitudIncidencia({
-        staffId: container.querySelector("#inc-staff").value, areaId: appState.areaId,
-        tipo: container.querySelector("#inc-tipo").value, fechaInicio: container.querySelector("#inc-inicio").value,
-        fechaFin: container.querySelector("#inc-fin").value, detalle: container.querySelector("#inc-detalle").value.trim(),
-        archivo: container.querySelector("#inc-file").files?.[0] || null, creadoPorUid: appState.session?.uid || "anon"
+        staffId: container.querySelector("#inc-staff").value,
+        areaId: appState.areaId,
+        tipo: container.querySelector("#inc-tipo").value,
+        fechaInicio: container.querySelector("#inc-inicio").value,
+        fechaFin: container.querySelector("#inc-fin").value,
+        detalle: container.querySelector("#inc-detalle").value.trim(),
+        creadoPorUid: appState.session?.uid || "anon"
       });
       msg.textContent = "Solicitud registrada.";
       e.target.reset();
