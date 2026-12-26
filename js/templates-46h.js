@@ -1,3 +1,4 @@
+// js/templates-46h.js
 export const MEAL_HOURS = 1;
 
 export function normalizeShiftText(raw = "") {
@@ -30,16 +31,73 @@ export function getTotalHours(shiftStr) {
 export function evaluateShiftDuration(shiftStr, descripcion = "", mealHours = MEAL_HOURS) {
   const norm = normalizeShiftText(shiftStr);
   if (norm === "OFF") return { text: "OFF", totalHours: 0, effectiveHours: 0, flag: "off" };
+
   const totalHours = getTotalHours(norm);
   const effectiveHours = totalHours - mealHours;
 
   if (!shouldApplyTrafficLight(descripcion)) {
-    return { text: norm, totalHours: Number(totalHours.toFixed(2)), effectiveHours: Number(effectiveHours.toFixed(2)), flag: "neutral" };
+    return {
+      text: norm,
+      totalHours: Number(totalHours.toFixed(2)),
+      effectiveHours: Number(effectiveHours.toFixed(2)),
+      flag: "neutral"
+    };
   }
+
   let flag = "ok";
   if (effectiveHours > 8) flag = "over";
   else if (effectiveHours < 8) flag = "under";
-  return { text: norm, totalHours: Number(totalHours.toFixed(2)), effectiveHours: Number(effectiveHours.toFixed(2)), flag };
+
+  return {
+    text: norm,
+    totalHours: Number(totalHours.toFixed(2)),
+    effectiveHours: Number(effectiveHours.toFixed(2)),
+    flag
+  };
+}
+
+/**
+ * Parsea un CSV de IDs propios del usuario.
+ * Columnas esperadas (flexibles): ID, Descripción, Miércoles, Jueves, Viernes, Sábado, Domingo, Lunes, Martes
+ */
+export function parseTemplatesCSV(csvText) {
+  const lines = csvText.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) return [];
+  const delim = lines[0].includes(";") ? ";" : ",";
+  const split = (l) => l.split(delim).map((c) => c.replace(/^"|"$/g, "").trim());
+  const headers = split(lines[0]).map((h) =>
+    h.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase()
+  );
+
+  const findIdx = (keys) => headers.findIndex((h) => keys.some((k) => h.includes(k)));
+  const iId = findIdx(["ID"]);
+  const iDesc = findIdx(["DESC", "JORNADA"]);
+  const dayCols = {
+    MIERCOLES: findIdx(["MIER", "MIE"]),
+    JUEVES: findIdx(["JUE"]),
+    VIERNES: findIdx(["VIE"]),
+    SABADO: findIdx(["SAB"]),
+    DOMINGO: findIdx(["DOM"]),
+    LUNES: findIdx(["LUN"]),
+    MARTES: findIdx(["MAR"])
+  };
+
+  if (iId === -1) return [];
+
+  return lines.slice(1).map((line) => {
+    const vals = split(line);
+    const id = vals[iId];
+    if (!id) return null;
+    const dias = {};
+    for (const [k, idx] of Object.entries(dayCols)) {
+      dias[k] = idx >= 0 ? normalizeShiftText(vals[idx] || "OFF") : "OFF";
+    }
+    return {
+      id: id.replace(/\s+/g, "_"),
+      descripcion: iDesc >= 0 ? vals[iDesc] : "JORNADA_DIURNA",
+      dias
+    };
+  }).filter(Boolean);
 }
 
 export function buildDefaultTemplates46h() {
