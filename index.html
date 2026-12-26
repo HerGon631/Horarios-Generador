@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#1b7a43" />
+  <title>Horarios Generador 46h</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./css/theme.css" />
+  <link rel="stylesheet" href="./css/app.css" />
+</head>
+<body>
+  <section id="login-view" class="login-card">
+    <h1>Horarios Generador 46h</h1>
+    <p>Acceso operativo por área (Firebase Auth)</p>
+    <form id="login-form">
+      <input id="login-email" type="email" placeholder="Correo" required />
+      <input id="login-password" type="password" placeholder="Contraseña" required />
+      <button class="btn-primary" type="submit">Entrar</button>
+    </form>
+    <small id="login-error"></small>
+  </section>
+
+  <div id="app-shell" class="hidden">
+    <header class="topbar">
+      <span id="brand-title">Horarios Generador</span>
+      <select id="area-select"><option value="default">Área Operativa</option></select>
+      <button id="btn-logout" type="button">Salir</button>
+    </header>
+    <nav class="bottom-nav" aria-label="Navegación">
+      <button class="active" data-view="ventas" type="button">Ventas</button>
+      <button data-view="personal" type="button">Personal</button>
+      <button data-view="reglas" type="button">Reglas</button>
+      <button data-view="horarios" type="button">Horarios</button>
+      <button data-view="exportar" type="button">Exportar</button>
+    </nav>
+    <main id="view-container"></main>
+  </div>
+
+  <script type="module">
+    import { watchSession, loginUser, logoutUser } from "./js/auth.js";
+    import { subscribeAreaData } from "./js/firestore-sync.js";
+    import { appState, initUI, renderView } from "./js/ui.js";
+
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js");
+
+    const loginView = document.getElementById("login-view");
+    const appShell = document.getElementById("app-shell");
+    const form = document.getElementById("login-form");
+    const errEl = document.getElementById("login-error");
+    const container = document.getElementById("view-container");
+    const navButtons = Array.from(document.querySelectorAll(".bottom-nav button"));
+    const areaSelect = document.getElementById("area-select");
+
+    let uiInitialized = false;
+    let stopSync = null;
+
+    const startSync = (areaId) => {
+      if (stopSync) stopSync();
+      appState.areaId = areaId;
+      stopSync = subscribeAreaData({
+        areaId,
+        onStaff: (list) => { appState.staffList = list; if (appState.activeView === "personal") renderView(container); },
+        onTemplates: (list) => { appState.templates46h = list; },
+        onIncidencias: (list) => { appState.incidencias = list; if (appState.activeView === "personal") renderView(container); }
+      });
+    };
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errEl.textContent = "";
+      try { await loginUser(form["login-email"].value.trim(), form["login-password"].value); }
+      catch { errEl.textContent = "Credenciales inválidas o usuario sin acceso."; }
+    });
+
+    areaSelect.addEventListener("change", () => startSync(areaSelect.value));
+    document.getElementById("btn-logout").addEventListener("click", logoutUser);
+
+    watchSession((session) => {
+      appState.session = session;
+      loginView.classList.toggle("hidden", Boolean(session));
+      appShell.classList.toggle("hidden", !session);
+      if (session) {
+        startSync(areaSelect.value || "default");
+        if (!uiInitialized) { initUI(container, navButtons); uiInitialized = true; }
+        else renderView(container);
+      } else if (stopSync) { stopSync(); stopSync = null; }
+    });
+  </script>
+</body>
+</html>
