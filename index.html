@@ -3,27 +3,41 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#1b7a43" />
-  <title>Horarios Generador 46h</title>
+  <meta name="theme-color" content="#84bc29" />
+  <title>Pelican Horarios - Creador de Horarios</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./css/theme.css" />
   <link rel="stylesheet" href="./css/app.css" />
 </head>
 <body>
   <section id="login-view" class="login-card">
-    <h1>Horarios Generador 46h</h1>
-    <p>Acceso operativo por área (Firebase Auth)</p>
+    <h1 style="color:var(--primary);">Pelican <span style="color:var(--accent);">Horarios</span></h1>
+    <p>Creador de Horarios</p>
+
     <form id="login-form">
-      <input id="login-email" type="email" placeholder="Correo" required />
+      <input id="login-email" type="email" placeholder="Correo electrónico" required />
       <input id="login-password" type="password" placeholder="Contraseña" required />
       <button class="btn-primary" type="submit">Entrar</button>
+      <button id="btn-show-register" type="button">Crear cuenta</button>
     </form>
+
+    <form id="register-form" class="hidden">
+      <input id="reg-nombre" type="text" placeholder="Nombre completo" required />
+      <input id="reg-email" type="email" placeholder="Correo electrónico" required />
+      <input id="reg-password" type="password" placeholder="Contraseña (mín. 6 caracteres)" minlength="6" required />
+      <select id="reg-area">
+        <option value="default">Área Operativa (Opcional)</option>
+      </select>
+      <button class="btn-primary" type="submit">Registrarme</button>
+      <button id="btn-show-login" type="button">Ya tengo cuenta</button>
+    </form>
+
     <small id="login-error"></small>
   </section>
 
   <div id="app-shell" class="hidden">
     <header class="topbar">
-      <span id="brand-title">Horarios Generador</span>
+      <span id="brand-title">Pelican Horarios</span>
       <select id="area-select"><option value="default">Área Operativa</option></select>
       <button id="btn-logout" type="button">Salir</button>
     </header>
@@ -38,7 +52,7 @@
   </div>
 
   <script type="module">
-    import { watchSession, loginUser, logoutUser } from "./js/auth.js";
+    import { watchSession, loginUser, registerUser, fetchAreasForAuth, logoutUser } from "./js/auth.js";
     import { subscribeAreaData } from "./js/firestore-sync.js";
     import { appState, initUI, renderView } from "./js/ui.js";
 
@@ -46,7 +60,9 @@
 
     const loginView = document.getElementById("login-view");
     const appShell = document.getElementById("app-shell");
-    const form = document.getElementById("login-form");
+    const loginForm = document.getElementById("login-form");
+    const regForm = document.getElementById("register-form");
+    const regArea = document.getElementById("reg-area");
     const errEl = document.getElementById("login-error");
     const container = document.getElementById("view-container");
     const navButtons = Array.from(document.querySelectorAll(".bottom-nav button"));
@@ -55,23 +71,71 @@
     let uiInitialized = false;
     let stopSync = null;
 
+    const loadAuthAreas = async () => {
+      const areas = await fetchAreasForAuth();
+      regArea.innerHTML = areas
+        .map((a) => `<option value="${a.id}" data-nombre="${a.nombre}">${a.nombre}</option>`)
+        .join("");
+    };
+    loadAuthAreas();
+
+    document.getElementById("btn-show-register").addEventListener("click", () => {
+      errEl.textContent = "";
+      loginForm.classList.add("hidden");
+      regForm.classList.remove("hidden");
+    });
+
+    document.getElementById("btn-show-login").addEventListener("click", () => {
+      errEl.textContent = "";
+      regForm.classList.add("hidden");
+      loginForm.classList.remove("hidden");
+    });
+
+    loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errEl.textContent = "";
+      try {
+        await loginUser(loginForm["login-email"].value.trim(), loginForm["login-password"].value);
+      } catch {
+        errEl.textContent = "Credenciales inválidas o usuario sin acceso.";
+      }
+    });
+
+    regForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errEl.textContent = "";
+      const opt = regArea.selectedOptions[0];
+      try {
+        await registerUser({
+          nombre: regForm["reg-nombre"].value.trim(),
+          email: regForm["reg-email"].value.trim(),
+          password: regForm["reg-password"].value,
+          areaId: regArea.value || "default",
+          areaNombre: opt?.dataset.nombre || "Área Operativa"
+        });
+      } catch (err) {
+        errEl.textContent = `No se pudo crear la cuenta: ${err.message}`;
+      }
+    });
+
     const startSync = (areaId) => {
       if (stopSync) stopSync();
       appState.areaId = areaId;
       stopSync = subscribeAreaData({
         areaId,
+        onAreas: (list) => {
+          appState.areas = list;
+          const options = list.length ? list : [{ id: "default", nombre: "Área Operativa" }];
+          areaSelect.innerHTML = options.map((a) => `<option value="${a.id}">${a.nombre}</option>`).join("");
+          areaSelect.value = options.some((a) => a.id === appState.areaId) ? appState.areaId : options[0].id;
+        },
         onStaff: (list) => { appState.staffList = list; if (appState.activeView === "personal") renderView(container); },
-        onTemplates: (list) => { appState.templates46h = list; },
+        onTemplates: (list) => { appState.templates46h = list; if (appState.activeView === "reglas") renderView(container); },
+        onRules: (list) => { appState.reglasList = list; if (appState.activeView === "reglas") renderView(container); },
+        onSchedules: (list) => { appState.historialHorarios = list; if (appState.activeView === "horarios") renderView(container); },
         onIncidencias: (list) => { appState.incidencias = list; if (appState.activeView === "personal") renderView(container); }
       });
     };
-
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      errEl.textContent = "";
-      try { await loginUser(form["login-email"].value.trim(), form["login-password"].value); }
-      catch { errEl.textContent = "Credenciales inválidas o usuario sin acceso."; }
-    });
 
     areaSelect.addEventListener("change", () => startSync(areaSelect.value));
     document.getElementById("btn-logout").addEventListener("click", logoutUser);
@@ -81,10 +145,16 @@
       loginView.classList.toggle("hidden", Boolean(session));
       appShell.classList.toggle("hidden", !session);
       if (session) {
-        startSync(areaSelect.value || "default");
+        const initialArea = session.areaId || "default";
+        appState.areaId = initialArea;
+        if (session.areaNombre) appState.meta.departamento = session.areaNombre;
+        startSync(initialArea);
         if (!uiInitialized) { initUI(container, navButtons); uiInitialized = true; }
         else renderView(container);
-      } else if (stopSync) { stopSync(); stopSync = null; }
+      } else if (stopSync) {
+        stopSync();
+        stopSync = null;
+      }
     });
   </script>
 </body>
