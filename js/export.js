@@ -1,4 +1,6 @@
 // js/export.js
+export const ETIQUETA_ORDER = ["Administrativo", "Auxiliar", "Capacitación", "Apoyo"];
+
 export function groupByEtiqueta(asignaciones = []) {
   const grupos = new Map();
   for (const row of asignaciones) {
@@ -6,7 +8,12 @@ export function groupByEtiqueta(asignaciones = []) {
     if (!grupos.has(key)) grupos.set(key, []);
     grupos.get(key).push(row);
   }
-  return grupos;
+  const ordered = new Map();
+  for (const k of ETIQUETA_ORDER) {
+    if (grupos.has(k)) { ordered.set(k, grupos.get(k)); grupos.delete(k); }
+  }
+  for (const [k, v] of grupos.entries()) ordered.set(k, v);
+  return ordered;
 }
 
 export function buildScheduleDocumentHTML({ meta, asignaciones, weekDays = [], autoPrint = false }) {
@@ -44,8 +51,11 @@ export function buildScheduleDocumentHTML({ meta, asignaciones, weekDays = [], a
             })
             .join("");
           return `<tr>
-            <td class="col-name">${emp.nombre}${emp.puesto ? `<br><small>${emp.puesto}</small>` : ""}</td>
-            <td class="col-id">${emp.idHorario}</td>
+            <td class="col-num">${emp.numEmpleado || "-"}</td>
+            <td class="col-name">
+              <div class="emp-name">${emp.nombre}</div>
+              <div class="emp-id">ID: ${emp.idHorario || "SIN_ID"}</div>
+            </td>
             ${celdas}
             <td class="col-firma"></td>
           </tr>`;
@@ -58,8 +68,8 @@ export function buildScheduleDocumentHTML({ meta, asignaciones, weekDays = [], a
           <table>
             <thead>
               <tr>
+                <th class="col-num">N° EMPLEADO</th>
                 <th class="col-name">COLABORADOR</th>
-                <th class="col-id">ID</th>
                 ${days.map((d) => `<th>${d.label}</th>`).join("")}
                 <th class="col-firma">FIRMA</th>
               </tr>
@@ -87,15 +97,16 @@ export function buildScheduleDocumentHTML({ meta, asignaciones, weekDays = [], a
     table { width: 100%; border-collapse: collapse; table-layout: fixed; }
     th, td { border: 1px solid #cbd5cf; padding: 4px; text-align: center; word-wrap: break-word; }
     th { background: #eef7df; font-size: 9px; }
-    .col-name { width: 20%; text-align: left; font-weight: 600; }
-    .col-name small { font-weight: 400; color: #5c6b61; }
-    .col-id { width: 13%; font-size: 9px; }
-    .col-firma { width: 10%; height: 22px; }
+    .col-num { width: 10%; font-weight: 600; }
+    .col-name { width: 24%; text-align: left; }
+    .emp-name { font-weight: 700; }
+    .emp-id { font-size: 8.5px; color: #5c6b61; margin-top: 2px; }
+    .col-firma { width: 10%; height: 24px; }
     .flag-over { background: #fde8e8; color: #b71c1c; font-weight: 700; }
     .flag-under { background: #fff8db; color: #8a6100; font-weight: 700; }
     .flag-ok { background: #eef7df; color: #5c9e19; font-weight: 600; }
     .flag-off { background: #f1f5f0; color: #5c6b61; }
-    .firmas-jefes { margin-top: 26px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; page-break-inside: avoid; }
+    .firmas-jefes { margin-top: 64px; padding-top: 16px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; page-break-inside: avoid; }
     .firma-box { border-top: 1px solid #2d3b32; padding-top: 5px; text-align: center; font-size: 9.5px; }
     .firma-box strong { display: block; margin-bottom: 2px; }
   </style>
@@ -113,9 +124,9 @@ export function buildScheduleDocumentHTML({ meta, asignaciones, weekDays = [], a
       </div>
     </div>
     <div class="meta-right">
- 			<div><strong>Rango:</strong> ${rangoFechas}</div>
- 			<div><strong>Fecha Creación:</strong> ${new Date().toLocaleDateString("es-MX")}</div>
-		</div>
+      <div><strong>Rango:</strong> ${rangoFechas}</div>
+      <div><strong>Fecha de creación:</strong> ${new Date().toLocaleDateString("es-MX")}</div>
+    </div>
   </header>
   ${bloquesHTML || "<p>Sin colaboradores para mostrar. Genera un horario primero.</p>"}
   <footer class="firmas-jefes">
