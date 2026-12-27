@@ -13,56 +13,35 @@ import { db } from "./firebase-config.js";
 
 export function subscribeAreaData({
   areaId = "la-comer-en-tu-casa",
-  onAreas,
   onStaff,
   onTemplates,
   onRules,
   onSchedules,
   onIncidencias
 }) {
-  const unsubs = [];
-
-  unsubs.push(
-    onSnapshot(collection(db, "areas"), (snap) => {
-      onAreas?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    })
-  );
-
-  unsubs.push(
-    onSnapshot(query(collection(db, "staff"), where("areaId", "==", areaId)), (snap) => {
-      onStaff?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    })
-  );
-
-  unsubs.push(
-    onSnapshot(query(collection(db, "schedule_templates"), where("areaId", "==", areaId)), (snap) => {
-      onTemplates?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    })
-  );
-
-  unsubs.push(
-    onSnapshot(query(collection(db, "rules"), where("areaId", "==", areaId)), (snap) => {
-      onRules?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    })
-  );
-
-  unsubs.push(
-    onSnapshot(query(collection(db, "schedules"), where("areaId", "==", areaId)), (snap) => {
-      onSchedules?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    })
-  );
-
-  unsubs.push(
-    onSnapshot(query(collection(db, "incidencias"), where("areaId", "==", areaId)), (snap) => {
-      onIncidencias?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    })
-  );
-
+  const unsubs = [
+    onSnapshot(query(collection(db, "staff"), where("areaId", "==", areaId)), (snap) =>
+      onStaff?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
+    ),
+    onSnapshot(query(collection(db, "schedule_templates"), where("areaId", "==", areaId)), (snap) =>
+      onTemplates?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
+    ),
+    onSnapshot(query(collection(db, "rules"), where("areaId", "==", areaId)), (snap) =>
+      onRules?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
+    ),
+    onSnapshot(query(collection(db, "schedules"), where("areaId", "==", areaId)), (snap) =>
+      onSchedules?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
+    ),
+    onSnapshot(query(collection(db, "incidencias"), where("areaId", "==", areaId)), (snap) =>
+      onIncidencias?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
+    )
+  ];
   return () => unsubs.forEach((fn) => fn());
 }
 
 export function saveStaffMember(emp) {
   const clean = {
+    numEmpleado: String(emp.numEmpleado || "").trim(),
     nombre: emp.nombre || "",
     puesto: emp.puesto || "",
     etiqueta: emp.etiqueta || "Auxiliar",
@@ -71,9 +50,7 @@ export function saveStaffMember(emp) {
     activo: emp.activo ?? true,
     updatedAt: serverTimestamp()
   };
-  if (emp.id) {
-    return setDoc(doc(db, "staff", emp.id), clean, { merge: true });
-  }
+  if (emp.id) return setDoc(doc(db, "staff", emp.id), clean, { merge: true });
   return addDoc(collection(db, "staff"), { ...clean, createdAt: serverTimestamp() });
 }
 
@@ -84,6 +61,7 @@ export function deleteStaffMember(id) {
 export function saveRule(rule) {
   const clean = {
     areaId: rule.areaId || "la-comer-en-tu-casa",
+    userId: rule.userId || "",
     titulo: rule.titulo || "",
     descripcion: rule.descripcion || "",
     updatedAt: serverTimestamp()
