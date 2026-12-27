@@ -5,26 +5,29 @@ import { generateSchedule, buildWeekDays } from "./engine.js";
 import { parseTemplatesCSV } from "./templates-46h.js";
 import { buildScheduleDocumentHTML, openSchedulePrintOrPDF, groupByEtiqueta } from "./export.js";
 import {
-  saveArea,
   saveStaffMember,
   deleteStaffMember,
   saveRule,
   deleteRule,
   saveTemplate,
   updateIncidencia,
-  saveGeneratedSchedule
+  saveGeneratedSchedule,
+  deleteSavedSchedule
 } from "./firestore-sync.js";
 
 const BASE_DIAS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
+const HORAS_PICO_OPCIONES = [
+  "",
+  "06:00-09:00",
+  "09:00-12:00",
+  "12:00-15:00",
+  "15:00-18:00",
+  "18:00-21:00",
+  "12:00-15:00, 18:00-20:00"
+];
 
-export const appState = {
-  activeView: "ventas",
-  areaId: "default",
-  areas: [],
-  session: null,
-  weekStartIso: "2026-12-30",
-  weekDays: buildWeekDays("2026-12-30"),
-  salesWeek: BASE_DIAS.map((dia) => ({
+function defaultSalesWeek() {
+  return BASE_DIAS.map((dia) => ({
     dia,
     importe: 0,
     unidades: 0,
@@ -32,10 +35,50 @@ export const appState = {
     ticketPromedio: 0,
     pesoVenta: 0,
     horasPico: "",
-    horarioServicio: "07:00-22:00",
-    horarioOperacion: "06:00-22:30",
-    horarioTienda: "07:00-23:00"
-  })),
+    operacionInicio: "06:00",
+    operacionFin: "22:30",
+    servicioInicio: "07:00",
+    servicioFin: "22:00",
+    tiendaInicio: "07:00",
+    tiendaFin: "23:00"
+  }));
+}
+
+function calcDaysBetween(inicio, fin) {
+  if (!inicio || !fin) return 0;
+  const a = new Date(`${inicio}T12:00:00`);
+  const b = new Date(`${fin}T12:00:00`);
+  const diff = Math.round((b - a) / 86400000) + 1;
+  return diff > 0 ? diff : 0;
+}
+
+function calcVacationDaysExcludingOff(inicio, fin, staffId) {
+  if (!inicio || !fin) return { totalDias: 0, diasHabiles: 0, diasOff: 0 };
+  const emp = appState.staffList.find((s) => s.id === staffId);
+  const offDayKey = emp?.defaultOffDay || "";
+  const dayKeys = ["DOMINGO", "LUNES", "MARTES", "MIERCOLES", "JUEVES", "VIERNES", "SABADO"];
+  const cur = new Date(`${inicio}T12:00:00`);
+  const end = new Date(`${fin}T12:00:00`);
+  if (end < cur) return { totalDias: 0, diasHabiles: 0, diasOff: 0 };
+
+  let totalDias = 0;
+  let diasOff = 0;
+  while (cur <= end) {
+    totalDias++;
+    if (offDayKey && dayKeys[cur.getDay()] === offDayKey) diasOff++;
+    cur.setDate(cur.getDate() + 1);
+  }
+  return { totalDias, diasHabiles: totalDias - diasOff, diasOff };
+}
+
+export const appState = {
+  activeView: "ventas",
+  areaId: "la-comer-en-tu-casa",
+  areas: [],
+  session: null,
+  weekStartIso: "2026-12-30",
+  weekDays: buildWeekDays("2026-12-30"),
+  salesWeek: defaultSalesWeek(),
   staffList: [],
   incidencias: [],
   templates46h: [],
@@ -46,20 +89,12 @@ export const appState = {
     razonSocial: "",
     division: "",
     sucursal: "",
-    departamento: "Área Operativa",
+    departamento: "La Comer en tu Casa",
     numDepto: "",
     numSemana: "53",
-    rangoFechas: ""
+    rangoFechas: "2026-12-30 al 2027-01-05"
   }
 };
-
-function calcDaysBetween(inicio, fin) {
-  if (!inicio || !fin) return 0;
-  const a = new Date(`${inicio}T12:00:00`);
-  const b = new Date(`${fin}T12:00:00`);
-  const diff = Math.round((b - a) / 86400000) + 1;
-  return diff > 0 ? diff : 0;
-}
 
 export function initUI(container, navButtons) {
   navButtons.forEach((btn) => {
@@ -87,10 +122,20 @@ export function renderView(container) {
 function renderVentas(container) {
   const total = appState.salesWeek.reduce((s, d) => s + Number(d.importe || 0), 0);
 
+  const rangeInputs = (i, prefix, startVal, endVal) => `
+    <div style="display:flex;align-items:center;gap:4px;white-space:nowrap;">
+      <input data-i="${i}" data-f="${prefix}Inicio" type="time" value="${startVal || ""}" style="width:98px;" />
+      <span>a</span>
+      <input data-i="${i}" data-f="${prefix}Fin" type="time" value="${endVal || ""}" style="width:98px;" />
+    </div>`;
+
   container.innerHTML = `
     <section class="card">
-      <h2>Ventas de la semana (CSV flexible)</h2>
-      <p class="muted">Mapea al menos <strong>Día</strong> e <strong>Importe</strong>, o edita los módulos diarios abajo.</p>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <h2>Ventas de la semana (CSV flexible)</h2>
+        <button id="btn-limpiar-ventas" type="button">Limpiar datos</button>
+      </div>
+      <p class="muted">Mapea al menos <strong>Día</strong> e <strong>Importe</strong>, o captura los módulos diarios abajo.</p>
       <input id="csv-file" type="file" accept=".csv,text/csv" />
       <div id="csv-mapper-area" class="grid-2 hidden" style="margin-top:12px;">
         <label>Día: <select id="map-dia"></select></label>
@@ -113,31 +158,40 @@ function renderVentas(container) {
           <thead>
             <tr>
               <th>Día</th><th>Importe ($)</th><th>Unidades</th><th>Pedidos</th><th>Ticket Prom.</th>
-              <th>Peso %</th><th>Horas Pico</th><th>Servicio</th><th>Operación</th><th>Tienda</th>
+              <th>Peso %</th><th>Horas Pico</th><th>Operación</th><th>Servicio</th><th>Tienda</th>
             </tr>
           </thead>
           <tbody>
             ${appState.salesWeek
-              .map(
-                (d, i) => `
-              <tr>
-                <td><strong>${d.dia}</strong></td>
-                <td><input data-i="${i}" data-f="importe" type="number" step="0.01" value="${d.importe}" style="width:95px;" /></td>
-                <td><input data-i="${i}" data-f="unidades" type="number" value="${d.unidades || 0}" style="width:70px;" /></td>
-                <td><input data-i="${i}" data-f="pedidos" type="number" value="${d.pedidos || 0}" style="width:70px;" /></td>
-                <td><input data-i="${i}" data-f="ticketPromedio" type="number" step="0.01" value="${d.ticketPromedio || 0}" style="width:85px;" /></td>
-                <td><strong>${d.pesoVenta || 0}%</strong></td>
-                <td><input data-i="${i}" data-f="horasPico" value="${d.horasPico || ""}" placeholder="11-14, 18-20" style="width:110px;" /></td>
-                <td><input data-i="${i}" data-f="horarioServicio" value="${d.horarioServicio || ""}" style="width:95px;" /></td>
-                <td><input data-i="${i}" data-f="horarioOperacion" value="${d.horarioOperacion || ""}" style="width:95px;" /></td>
-                <td><input data-i="${i}" data-f="horarioTienda" value="${d.horarioTienda || ""}" style="width:95px;" /></td>
-              </tr>`
-              )
+              .map((d, i) => {
+                const picoOpts = HORAS_PICO_OPCIONES.map(
+                  (op) => `<option value="${op}" ${d.horasPico === op ? "selected" : ""}>${op || "-- Seleccionar --"}</option>`
+                ).join("");
+                return `
+                  <tr>
+                    <td><strong>${d.dia}</strong></td>
+                    <td><input data-i="${i}" data-f="importe" type="number" step="0.01" value="${d.importe}" style="width:92px;" /></td>
+                    <td><input data-i="${i}" data-f="unidades" type="number" value="${d.unidades || 0}" style="width:68px;" /></td>
+                    <td><input data-i="${i}" data-f="pedidos" type="number" value="${d.pedidos || 0}" style="width:68px;" /></td>
+                    <td><input data-i="${i}" data-f="ticketPromedio" type="number" step="0.01" value="${d.ticketPromedio || 0}" style="width:82px;" /></td>
+                    <td><strong>${d.pesoVenta || 0}%</strong></td>
+                    <td><select data-i="${i}" data-f="horasPico">${picoOpts}</select></td>
+                    <td>${rangeInputs(i, "operacion", d.operacionInicio, d.operacionFin)}</td>
+                    <td>${rangeInputs(i, "servicio", d.servicioInicio, d.servicioFin)}</td>
+                    <td>${rangeInputs(i, "tienda", d.tiendaInicio, d.tiendaFin)}</td>
+                  </tr>`;
+              })
               .join("")}
           </tbody>
         </table>
       </div>
     </section>`;
+
+  container.querySelector("#btn-limpiar-ventas").addEventListener("click", () => {
+    if (!confirm("¿Limpiar todos los datos de ventas y horarios de esta semana?")) return;
+    appState.salesWeek = defaultSalesWeek();
+    renderVentas(container);
+  });
 
   let parsed = null;
   container.querySelector("#csv-file").addEventListener("change", async (e) => {
@@ -174,13 +228,13 @@ function renderVentas(container) {
     renderVentas(container);
   });
 
-  container.querySelectorAll("input[data-f]").forEach((inp) => {
-    inp.addEventListener("change", () => {
-      const i = Number(inp.dataset.i);
-      const f = inp.dataset.f;
+  container.querySelectorAll("input[data-f], select[data-f]").forEach((el) => {
+    el.addEventListener("change", () => {
+      const i = Number(el.dataset.i);
+      const f = el.dataset.f;
       appState.salesWeek[i][f] = ["importe", "unidades", "pedidos", "ticketPromedio"].includes(f)
-        ? Number(inp.value) || 0
-        : inp.value.trim();
+        ? Number(el.value) || 0
+        : el.value;
     });
   });
 
@@ -198,7 +252,6 @@ function renderVentas(container) {
 function renderPersonal(container) {
   const esGestor = appState.session?.role === "gestor";
   const staffMap = Object.fromEntries(appState.staffList.map((s) => [s.id, s.nombre]));
-  const tplOptions = appState.templates46h.map((t) => `<option value="${t.id}">${t.id} (${t.descripcion})</option>`).join("");
 
   const pendientes = appState.incidencias.filter((i) => i.estado === "pendiente" || i.estado === "pendiente_validacion");
   const autorizadas = appState.incidencias.filter((i) => i.estado === "autorizada");
@@ -223,11 +276,7 @@ function renderPersonal(container) {
                 <td>${inc.detalle || "-"}</td>
                 <td>${inc.estado}</td>
                 <td>
-                  ${
-                    showActions && inc.estado === "pendiente"
-                      ? `<button data-edit-inc="${inc.id}">Editar</button>`
-                      : ""
-                  }
+                  ${showActions && inc.estado === "pendiente" ? `<button data-edit-inc="${inc.id}">Editar</button>` : ""}
                   ${
                     showActions && esGestor
                       ? `<button data-act="ok" data-id="${inc.id}" data-tipo="${inc.tipo}">${inc.tipo === "incapacidad" ? "Validar" : "Autorizar"}</button>
@@ -256,10 +305,10 @@ function renderPersonal(container) {
             <option>Administrativo</option><option>Auxiliar</option><option>Apoyo</option><option>Capacitación</option>
           </select>
         </label>
-        <label>ID de horario predeterminado (Opcional):
-          <select id="st-tpl">
+        <label>Descanso predeterminado (OFF, opcional):
+          <select id="st-off">
             <option value="">-- Automático según venta --</option>
-            ${tplOptions}
+            ${BASE_DIAS.map((d) => `<option value="${d}">${d}</option>`).join("")}
           </select>
         </label>
         <button class="btn-primary" type="submit">Guardar colaborador</button>
@@ -269,7 +318,7 @@ function renderPersonal(container) {
       <h3>Personal registrado (${appState.staffList.length})</h3>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Nombre</th><th>Puesto</th><th>Etiqueta</th><th>ID Predeterminado</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>Nombre</th><th>Puesto</th><th>Etiqueta</th><th>Descanso OFF</th><th>Acciones</th></tr></thead>
           <tbody>
             ${appState.staffList
               .map(
@@ -278,7 +327,7 @@ function renderPersonal(container) {
                 <td>${s.nombre}</td>
                 <td>${s.puesto || "-"}</td>
                 <td>${s.etiqueta || "Auxiliar"}</td>
-                <td>${s.defaultTemplateId || "Automático"}</td>
+                <td>${s.defaultOffDay || "Automático"}</td>
                 <td>
                   <button data-edit-staff="${s.id}">Editar</button>
                   <button data-del-staff="${s.id}">Eliminar</button>
@@ -325,22 +374,26 @@ function renderPersonal(container) {
       ${renderIncTable("Denegadas", denegadas)}
     </section>`;
 
-  // Alta / Edición de staff
   container.querySelector("#staff-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const stMsg = container.querySelector("#st-msg");
     const id = container.querySelector("#st-id").value || undefined;
-    await saveStaffMember({
-      id,
-      nombre: container.querySelector("#st-nombre").value.trim(),
-      puesto: container.querySelector("#st-puesto").value.trim(),
-      etiqueta: container.querySelector("#st-etiqueta").value,
-      defaultTemplateId: container.querySelector("#st-tpl").value || "",
-      areaId: appState.areaId,
-      activo: true
-    });
-    container.querySelector("#st-msg").textContent = id ? "Colaborador actualizado." : "Colaborador guardado.";
-    e.target.reset();
-    container.querySelector("#st-id").value = "";
+    try {
+      await saveStaffMember({
+        id,
+        nombre: container.querySelector("#st-nombre").value.trim(),
+        puesto: container.querySelector("#st-puesto").value.trim(),
+        etiqueta: container.querySelector("#st-etiqueta").value,
+        defaultOffDay: container.querySelector("#st-off").value || "",
+        areaId: appState.areaId,
+        activo: true
+      });
+      stMsg.textContent = id ? "Colaborador actualizado." : "Colaborador guardado.";
+      e.target.reset();
+      container.querySelector("#st-id").value = "";
+    } catch (err) {
+      stMsg.textContent = `Error al guardar: ${err.message}`;
+    }
   });
 
   container.querySelectorAll("button[data-edit-staff]").forEach((btn) => {
@@ -351,7 +404,7 @@ function renderPersonal(container) {
       container.querySelector("#st-nombre").value = s.nombre || "";
       container.querySelector("#st-puesto").value = s.puesto || "";
       container.querySelector("#st-etiqueta").value = s.etiqueta || "Auxiliar";
-      container.querySelector("#st-tpl").value = s.defaultTemplateId || "";
+      container.querySelector("#st-off").value = s.defaultOffDay || "";
     });
   });
 
@@ -361,8 +414,8 @@ function renderPersonal(container) {
     });
   });
 
-  // Campos dinámicos de incidencia y contador de días
   const tipoEl = container.querySelector("#inc-tipo");
+  const staffEl = container.querySelector("#inc-staff");
   const inicioEl = container.querySelector("#inc-inicio");
   const finEl = container.querySelector("#inc-fin");
   const lblFin = container.querySelector("#lbl-inc-fin");
@@ -377,20 +430,28 @@ function renderPersonal(container) {
     if (oneDay) finEl.value = inicioEl.value;
     lblHora.classList.toggle("hidden", t !== "horario");
 
-    if (t === "vacaciones" || t === "incapacidad") {
+    if (t === "vacaciones") {
+      const info = calcVacationDaysExcludingOff(inicioEl.value, finEl.value, staffEl.value);
+      counterEl.textContent =
+        info.totalDias > 0
+          ? `Vacaciones hábiles: ${info.diasHabiles} día(s) · Descansos OFF excluidos: ${info.diasOff} (Rango: ${info.totalDias} días)`
+          : "";
+    } else if (t === "incapacidad") {
       const d = calcDaysBetween(inicioEl.value, finEl.value);
-      counterEl.textContent = d > 0 ? `Días totales en el rango: ${d} día(s)${t === "vacaciones" ? " (el descanso OFF no se descuenta)" : ""}` : "";
+      counterEl.textContent = d > 0 ? `Días de incapacidad: ${d} día(s)` : "";
     } else {
       counterEl.textContent = "";
     }
   };
   tipoEl.addEventListener("change", syncIncUI);
+  staffEl.addEventListener("change", syncIncUI);
   inicioEl.addEventListener("change", syncIncUI);
   finEl.addEventListener("change", syncIncUI);
   syncIncUI();
 
   container.querySelector("#inc-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const msg = container.querySelector("#inc-msg");
     const editId = container.querySelector("#inc-edit-id").value;
     const t = tipoEl.value;
     const fInicio = inicioEl.value;
@@ -399,30 +460,34 @@ function renderPersonal(container) {
     const det = container.querySelector("#inc-detalle").value.trim();
     const detalleFinal = t === "horario" && hora ? `Hora: ${hora}${det ? " | " + det : ""}` : det;
 
-    if (editId) {
-      await updateIncidencia(editId, {
-        staffId: container.querySelector("#inc-staff").value,
-        tipo: t,
-        fechaInicio: fInicio,
-        fechaFin: fFin,
-        detalle: detalleFinal
-      });
-      container.querySelector("#inc-msg").textContent = "Incidencia actualizada.";
-    } else {
-      await crearSolicitudIncidencia({
-        staffId: container.querySelector("#inc-staff").value,
-        areaId: appState.areaId,
-        tipo: t,
-        fechaInicio: fInicio,
-        fechaFin: fFin,
-        detalle: detalleFinal,
-        creadoPorUid: appState.session?.uid || "anon"
-      });
-      container.querySelector("#inc-msg").textContent = "Solicitud registrada.";
+    try {
+      if (editId) {
+        await updateIncidencia(editId, {
+          staffId: staffEl.value,
+          tipo: t,
+          fechaInicio: fInicio,
+          fechaFin: fFin,
+          detalle: detalleFinal
+        });
+        msg.textContent = "Incidencia actualizada.";
+      } else {
+        await crearSolicitudIncidencia({
+          staffId: staffEl.value,
+          areaId: appState.areaId,
+          tipo: t,
+          fechaInicio: fInicio,
+          fechaFin: fFin,
+          detalle: detalleFinal,
+          creadoPorUid: appState.session?.uid || "anon"
+        });
+        msg.textContent = "Solicitud registrada.";
+      }
+      e.target.reset();
+      container.querySelector("#inc-edit-id").value = "";
+      syncIncUI();
+    } catch (err) {
+      msg.textContent = `Error: ${err.message}`;
     }
-    e.target.reset();
-    container.querySelector("#inc-edit-id").value = "";
-    syncIncUI();
   });
 
   container.querySelectorAll("button[data-edit-inc]").forEach((btn) => {
@@ -430,7 +495,7 @@ function renderPersonal(container) {
       const inc = appState.incidencias.find((x) => x.id === btn.dataset.editInc);
       if (!inc) return;
       container.querySelector("#inc-edit-id").value = inc.id;
-      container.querySelector("#inc-staff").value = inc.staffId;
+      staffEl.value = inc.staffId;
       tipoEl.value = inc.tipo;
       inicioEl.value = inc.fechaInicio;
       finEl.value = inc.fechaFin;
@@ -442,11 +507,7 @@ function renderPersonal(container) {
   container.querySelectorAll("button[data-act]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const nuevoEstado =
-        btn.dataset.act === "no"
-          ? "denegada"
-          : btn.dataset.tipo === "incapacidad"
-          ? "validada"
-          : "autorizada";
+        btn.dataset.act === "no" ? "denegada" : btn.dataset.tipo === "incapacidad" ? "validada" : "autorizada";
       await resolverIncidencia({
         incidenciaId: btn.dataset.id,
         tipo: btn.dataset.tipo,
@@ -457,23 +518,14 @@ function renderPersonal(container) {
   });
 }
 
-/* ==================== 3. REGLAS + ÁREAS + CSV DE IDs ==================== */
+/* ==================== 3. REGLAS + CSV DE IDs PROPIOS ==================== */
 function renderReglas(container) {
   container.innerHTML = `
-    <section class="card">
-      <h2>Gestión de Áreas / Departamentos</h2>
-      <form id="area-form" style="display:flex;gap:8px;flex-wrap:wrap;">
-        <input id="new-area-name" placeholder="Ej. Fresko en tu Casa, Cajas, Abarrotes" required style="flex:1;min-width:220px;" />
-        <button class="btn-primary" type="submit">Agregar área</button>
-      </form>
-      <p class="muted" style="margin-top:8px;">Áreas activas: ${appState.areas.map((a) => a.nombre).join(", ") || "Área Operativa"}</p>
-    </section>
-
     <section class="card">
       <h2>Cargar CSV de IDs propios</h2>
       <p class="muted">Columnas sugeridas: <code>ID, Descripción, Miércoles, Jueves, Viernes, Sábado, Domingo, Lunes, Martes</code></p>
       <input id="tpl-csv-file" type="file" accept=".csv,text/csv" />
-      <p id="tpl-msg" class="muted" style="margin-top:8px;">IDs guardados en esta área: <strong>${appState.templates46h.length}</strong></p>
+      <p id="tpl-msg" class="muted" style="margin-top:8px;">IDs guardados en este departamento: <strong>${appState.templates46h.length}</strong></p>
     </section>
 
     <section class="card">
@@ -506,20 +558,21 @@ function renderReglas(container) {
       </div>
     </section>`;
 
-  container.querySelector("#area-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const nombre = container.querySelector("#new-area-name").value.trim();
-    if (!nombre) return;
-    await saveArea({ nombre });
-    e.target.reset();
-  });
-
   container.querySelector("#tpl-csv-file").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
+    const msg = container.querySelector("#tpl-msg");
     if (!file) return;
-    const list = parseTemplatesCSV(await file.text());
-    for (const tpl of list) await saveTemplate(appState.areaId, tpl);
-    container.querySelector("#tpl-msg").textContent = `Se cargaron ${list.length} IDs en el área actual.`;
+    try {
+      const list = parseTemplatesCSV(await file.text());
+      if (!list.length) {
+        msg.textContent = "No se detectaron IDs válidos. Verifica que exista una columna ID y días (Miércoles..Martes).";
+        return;
+      }
+      for (const tpl of list) await saveTemplate(appState.areaId, tpl);
+      msg.textContent = `Se cargaron ${list.length} IDs en ${appState.meta.departamento || appState.areaId}.`;
+    } catch (err) {
+      msg.textContent = `Error al cargar CSV: ${err.message}`;
+    }
   });
 
   container.querySelector("#rule-form").addEventListener("submit", async (e) => {
@@ -551,7 +604,7 @@ function renderReglas(container) {
   });
 }
 
-/* ==================== 4. HORARIOS + SEMANA + HISTORIAL ==================== */
+/* ==================== 4. HORARIOS + HISTORIAL ==================== */
 function renderHorarios(container) {
   const days = appState.ultimoResultado.weekDays?.length ? appState.ultimoResultado.weekDays : appState.weekDays;
   const grupos = groupByEtiqueta(appState.ultimoResultado.asignaciones);
@@ -589,7 +642,7 @@ function renderHorarios(container) {
           <button id="btn-guardar-sched" type="button">Guardar en Firebase</button>
         </div>
       </div>
-      <p class="muted">Semana actual: <strong>${appState.weekDays.map((d) => d.label).join(" · ")}</strong></p>
+      <p class="muted">Semana actual: <strong>${appState.weekDays.map((d) => d.label).join(" · ")}</strong> · Rango: <strong>${appState.meta.rangoFechas}</strong></p>
       <div id="sched-msg" class="muted" style="margin-top:6px;"></div>
       ${bloques || `<p class="muted">Pulsa "Generar horario" para calcular la semana.</p>`}
     </section>
@@ -598,7 +651,7 @@ function renderHorarios(container) {
       <h3>Historial de horarios guardados (${appState.historialHorarios.length})</h3>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Semana</th><th>Rango</th><th>Colaboradores</th><th>Acción</th></tr></thead>
+          <thead><tr><th>Semana</th><th>Rango</th><th>Colaboradores</th><th>Acciones</th></tr></thead>
           <tbody>
             ${appState.historialHorarios
               .map(
@@ -607,7 +660,10 @@ function renderHorarios(container) {
                 <td><strong>${h.semanaId}</strong></td>
                 <td>${h.meta?.rangoFechas || "-"}</td>
                 <td>${h.asignaciones?.length || 0}</td>
-                <td><button data-load-sched="${h.id}">Cargar</button></td>
+                <td>
+                  <button data-load-sched="${h.id}">Cargar</button>
+                  <button data-del-sched="${h.id}">Eliminar</button>
+                </td>
               </tr>`
               )
               .join("")}
@@ -616,16 +672,19 @@ function renderHorarios(container) {
       </div>
     </section>`;
 
-  container.querySelector("#week-start").addEventListener("change", (e) => {
-    appState.weekStartIso = e.target.value;
-    appState.weekDays = buildWeekDays(appState.weekStartIso);
+  const syncWeekRange = (iso) => {
+    appState.weekStartIso = iso;
+    appState.weekDays = buildWeekDays(iso);
     appState.meta.rangoFechas = `${appState.weekDays[0].iso} al ${appState.weekDays[6].iso}`;
+  };
+
+  container.querySelector("#week-start").addEventListener("change", (e) => {
+    syncWeekRange(e.target.value);
     renderHorarios(container);
   });
 
   container.querySelector("#btn-generar").addEventListener("click", () => {
-    appState.weekDays = buildWeekDays(appState.weekStartIso);
-    appState.meta.rangoFechas = `${appState.weekDays[0].iso} al ${appState.weekDays[6].iso}`;
+    syncWeekRange(appState.weekStartIso);
     appState.ultimoResultado = generateSchedule({
       staffList: appState.staffList,
       incidencias: appState.incidencias,
@@ -660,11 +719,19 @@ function renderHorarios(container) {
       renderHorarios(container);
     });
   });
+
+  container.querySelectorAll("button[data-del-sched]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (confirm("¿Eliminar este horario guardado de Firebase?")) {
+        await deleteSavedSchedule(btn.dataset.delSched);
+      }
+    });
+  });
 }
 
 /* ==================== 5. EXPORTAR + PREVISUALIZACIÓN ==================== */
 function renderExportar(container) {
-  const deptoFijo = appState.session?.areaNombre || appState.meta.departamento || "Área Operativa";
+  const deptoFijo = appState.session?.areaNombre || appState.meta.departamento || "La Comer en tu Casa";
   appState.meta.departamento = deptoFijo;
   const m = appState.meta;
   const days = appState.ultimoResultado.weekDays?.length ? appState.ultimoResultado.weekDays : appState.weekDays;
@@ -679,7 +746,7 @@ function renderExportar(container) {
         <label>Departamento (asignado): <input id="m-depto" value="${deptoFijo}" disabled /></label>
         <label>N° Depto: <input id="m-num-depto" value="${m.numDepto}" /></label>
         <label>Semana: <input id="m-semana" value="${m.numSemana}" /></label>
-        <label>Rango de fechas: <input id="m-rango" value="${m.rangoFechas}" /></label>
+        <label>Rango de fechas: <input id="m-rango" value="${m.rangoFechas}" disabled /></label>
       </div>
       <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;">
         <button id="btn-exp-pdf" class="btn-primary" type="button">Exportar PDF</button>
@@ -701,8 +768,7 @@ function renderExportar(container) {
       sucursal: container.querySelector("#m-sucursal").value.trim(),
       departamento: deptoFijo,
       numDepto: container.querySelector("#m-num-depto").value.trim(),
-      numSemana: container.querySelector("#m-semana").value.trim(),
-      rangoFechas: container.querySelector("#m-rango").value.trim()
+      numSemana: container.querySelector("#m-semana").value.trim()
     };
     frame.srcdoc = buildScheduleDocumentHTML({
       meta: appState.meta,
