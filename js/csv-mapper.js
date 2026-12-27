@@ -14,8 +14,7 @@ export function normalizeDay(raw = "") {
 
 export function parseNumber(raw) {
   if (typeof raw === "number") return raw;
-  const cleaned = String(raw || "0").replace(/[$,\s%]/g, "");
-  const n = Number(cleaned);
+  const n = Number(String(raw || "0").replace(/[$,\s%]/g, ""));
   return Number.isFinite(n) ? n : 0;
 }
 
@@ -43,7 +42,6 @@ export function parseCSVText(rawText) {
   const text = String(rawText || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
   if (!lines.length) return { headers: [], rows: [] };
-
   const sample = lines[0];
   const delim = sample.includes("\t") ? "\t" : sample.includes(";") ? ";" : ",";
   const headers = splitCSVLine(lines[0], delim);
@@ -58,12 +56,8 @@ export function parseCSVText(rawText) {
 
 export function buildTargetWeekSales(rows, mapping) {
   const byDay = new Map(
-    DAY_ORDER.map((dia) => [
-      dia,
-      { dia, importe: 0, unidades: 0, pedidos: 0, ticketSum: 0, ticketCount: 0 }
-    ])
+    DAY_ORDER.map((dia) => [dia, { dia, importe: 0, unidades: 0, pedidos: 0, ticketSum: 0, ticketCount: 0 }])
   );
-
   let ignoredRows = 0;
   for (const row of rows) {
     const dayKey = normalizeDay(row[mapping.dia]);
@@ -77,7 +71,6 @@ export function buildTargetWeekSales(rows, mapping) {
       if (tp > 0) { d.ticketSum += tp; d.ticketCount += 1; }
     }
   }
-
   const totalImporte = Array.from(byDay.values()).reduce((acc, d) => acc + d.importe, 0);
   const dias = DAY_ORDER.map((dia) => {
     const d = byDay.get(dia);
@@ -89,16 +82,14 @@ export function buildTargetWeekSales(rows, mapping) {
     } else if (d.pedidos > 0) {
       ticketPromedio = d.importe / d.pedidos;
     }
-    const pesoVenta = totalImporte > 0 ? (d.importe / totalImporte) * 100 : 0;
     return {
       dia,
       importe: Number(d.importe.toFixed(2)),
       unidades: mapping.unidades ? d.unidades : 0,
       pedidos: pedidos || 0,
       ticketPromedio: Number(ticketPromedio.toFixed(2)),
-      pesoVenta: Number(pesoVenta.toFixed(1))
+      pesoVenta: totalImporte > 0 ? Number(((d.importe / totalImporte) * 100).toFixed(1)) : 0
     };
   });
-
   return { dias, totalImporte: Number(totalImporte.toFixed(2)), ignoredRows };
 }
