@@ -1,4 +1,4 @@
-import { evaluateShiftDuration, buildDefaultTemplates46h, getTotalHours } from "./templates-46h.js";
+import { evaluateShiftDuration, buildDefaultTemplates46h, getTotalHours, normalizeShiftText } from "./templates-46h.js";
 import { filtrarIncidenciasActivas } from "./incidencias.js";
 
 export const ETIQUETA_ORDER = ["Administrativo", "Auxiliar", "Capacitación", "Apoyo"];
@@ -19,6 +19,25 @@ export function buildWeekDays(startDateIso) {
   return days;
 }
 
+export function computeWorkloadScores(salesWeek = []) {
+  const maxImp = Math.max(1, ...salesWeek.map((d) => Number(d.importe || 0)));
+  const maxUni = Math.max(1, ...salesWeek.map((d) => Number(d.unidades || 0)));
+  const maxPed = Math.max(1, ...salesWeek.map((d) => Number(d.pedidos || 0)));
+
+  const raw = salesWeek.map((d) => {
+    const picoCount = String(d.horasPico || "").split(",").map((s) => s.trim()).filter(Boolean).length;
+    const score =
+      (Number(d.importe || 0) / maxImp) * 0.45 +
+      (Number(d.unidades || 0) / maxUni) * 0.2 +
+      (Number(d.pedidos || 0) / maxPed) * 0.25 +
+      Math.min(picoCount, 4) * 0.025;
+    return { dia: d.dia, score };
+  });
+
+  const total = raw.reduce((a, b) => a + b.score, 0) || 1;
+  return Object.fromEntries(raw.map((r) => [r.dia, Number(((r.score / total) * 100).toFixed(1))]));
+}
+
 function toMinutes(hhmm) {
   if (!hhmm || !hhmm.includes(":")) return null;
   const [h, m] = hhmm.split(":").map(Number);
@@ -26,7 +45,7 @@ function toMinutes(hhmm) {
 }
 
 function coversWindow(shiftStr, startHHMM, endHHMM) {
-  const norm = String(shiftStr || "").toUpperCase();
+  const norm = normalizeShiftText(shiftStr);
   if (!norm || norm === "OFF") return false;
   const m = norm.match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
   if (!m) return false;
@@ -40,20 +59,29 @@ function coversWindow(shiftStr, startHHMM, endHHMM) {
   return sStart <= wStart && sEnd >= wEnd;
 }
 
-export function findSimilarTemplate(desiredId, desiredDays = {}, catalog = []) {
+export function findBestTemplateForManualDraft(manualDays = {}, catalog = []) {
   if (!catalog.length) return null;
-  const exact = catalog.find((t) => t.id === desiredId);
-  if (exact) return exact;
+  const entries = Object.entries(manualDays).filter(([, v]) => String(v || "").trim() !== "");
+  if (!entries.length) return catalog[0];
+
   let best = catalog[0];
   let bestScore = -Infinity;
+
   for (const tpl of catalog) {
     let score = 0;
-    for (const [k, v] of Object.entries(desiredDays || {})) {
-      const tVal = tpl.dias?.[k] || "OFF";
-      if ((String(v).toUpperCase() === "OFF") === (String(tVal).toUpperCase() === "OFF")) score += 10;
-      if (v && v === tVal) score += 25;
+    for (const [dayKey, rawVal] of entries) {
+      const desired = normalizeShiftText(rawVal);
+      const tplVal = normalizeShiftText(tpl.dias?.[dayKey] || "OFF");
+      const desOff = desired === "OFF";
+      const tplOff = tplVal === "OFF";
+      if (desOff === tplOff) score += 20;
+      if (desired === tplVal) score += 50;
+      else if (!desOff && !tplOff) {
+        const dStart = toMinutes(desired.split("-")[0]) ?? 0;
+        const tStart = toMinutes(tplVal.split("-")[0]) ?? 0;
+        score += Math.max(0, 25 - Math.abs(dStart - tStart) / 15);
+      }
     }
-    if (desiredId && tpl.id.includes(desiredId.split("_").pop())) score += 15;
     if (score > bestScore) { bestScore = score; best = tpl; }
   }
   return best;
@@ -78,8 +106,9 @@ function indexarIncidencias(incidencias, weekDays) {
   return porStaff;
 }
 
-function buildSingleCombination({ staffList, incMap, catalog, salesWeek, days, draftAssignments, mode, usedIds }) {
+function buildSingleCombination({ staffList, incMap, catalog, salesWeek, workloadByDay, days, draftAssignments, mode }) {
   const salesByDay = Object.fromEntries(salesWeek.map((d) => [d.dia, d]));
+  const usedIds = new Set();
   const asignaciones = [];
   const coberturaPorDia = Object.fromEntries(days.map((d) => [d.key, 0]));
   const warnings = [];
@@ -87,31 +116,30 @@ function buildSingleCombination({ staffList, incMap, catalog, salesWeek, days, d
   for (const emp of staffList) {
     if (emp.activo === false) continue;
     const inc = incMap.get(emp.id) || { incapacidadDias: new Set(), vacacionesDias: new Set(), solicitudDescanso: new Set() };
-    const draft = draftAssignments?.[emp.id] || null;
+    const manualDraft = draftAssignments?.[emp.id] || null;
+    const hasManualEntries = manualDraft && Object.values(manualDraft).some((v) => String(v || "").trim() !== "");
 
     let elegido = null;
-    if (draft?.idHorario) {
-      elegido = findSimilarTemplate(draft.idHorario, draft.dias || {}, catalog);
-      if (elegido && elegido.id !== draft.idHorario) {
-        warnings.push(`${emp.nombre}: borrador "${draft.idHorario}" ajustado a "${elegido.id}".`);
-      }
-    }
-    if (!elegido) {
+    if (hasManualEntries) {
+      elegido = findBestTemplateForManualDraft(manualDraft, catalog);
+      warnings.push(`${emp.nombre}: borrador manual emparejado con ID "${elegido?.id || "SIN_ID"}".`);
+    } else {
       const ranked = [...catalog].sort((a, b) => {
         const score = (tpl) => {
           let s = 0;
-          if (usedIds.has(tpl.id)) s -= mode === "rotacion" ? 120 : 25;
+          if (usedIds.has(tpl.id)) s -= mode === "rotacion" ? 140 : 30;
           for (const wd of days) {
-            const shift = tpl.dias?.[wd.key] || "OFF";
-            const isOff = String(shift).toUpperCase() === "OFF";
+            const shift = normalizeShiftText(tpl.dias?.[wd.key] || "OFF");
+            const isOff = shift === "OFF";
             const sale = salesByDay[wd.key] || {};
+            const carga = Number(workloadByDay[wd.key] || 0);
             if (isOff) {
               if (emp.defaultOffDay && wd.key === emp.defaultOffDay) s += 180;
               if (inc.solicitudDescanso.has(wd.key)) s += 100;
-              s -= Number(sale.pesoVenta || 0);
+              s -= carga * 2;
             } else {
-              if (coversWindow(shift, sale.operacionInicio, sale.operacionFin)) s += 35;
-              if (coversWindow(shift, sale.servicioInicio, sale.servicioFin)) s += 35;
+              if (coversWindow(shift, sale.operacionInicio, sale.operacionFin)) s += 35 + carga * 0.5;
+              if (coversWindow(shift, sale.servicioInicio, sale.servicioFin)) s += 35 + carga * 0.5;
               if (mode === "cobertura") s += getTotalHours(shift) * 2;
             }
           }
@@ -121,12 +149,15 @@ function buildSingleCombination({ staffList, incMap, catalog, salesWeek, days, d
       });
       elegido = ranked[0];
     }
+
     if (elegido?.id) usedIds.add(elegido.id);
 
     const diasEvaluados = {};
     for (const wd of days) {
-      const rawShift = draft?.dias?.[wd.key] || elegido?.dias?.[wd.key] || "OFF";
-      const esOff = String(rawShift).toUpperCase() === "OFF";
+      const manualVal = hasManualEntries ? String(manualDraft[wd.key] || "").trim() : "";
+      const rawShift = manualVal || elegido?.dias?.[wd.key] || "OFF";
+      const esOff = normalizeShiftText(rawShift) === "OFF";
+
       if (inc.incapacidadDias.has(wd.key)) {
         diasEvaluados[wd.key] = { text: "INC", flag: "neutral" };
         continue;
@@ -136,7 +167,7 @@ function buildSingleCombination({ staffList, incMap, catalog, salesWeek, days, d
         continue;
       }
       const ev = evaluateShiftDuration(rawShift, elegido?.descripcion || "");
-      diasEvaluados[wd.key] = ev;
+      diasEvaluados[wd.key] = { ...ev, colorOverride: elegido?.colorOverride || "" };
       if (ev.text !== "OFF") coberturaPorDia[wd.key]++;
     }
 
@@ -150,6 +181,7 @@ function buildSingleCombination({ staffList, incMap, catalog, salesWeek, days, d
       dias: diasEvaluados
     });
   }
+
   return { asignaciones, coberturaPorDia, warnings };
 }
 
@@ -157,16 +189,20 @@ export function generateScheduleVariants({ staffList = [], incidencias = [], tem
   const days = weekDays.length ? weekDays : buildWeekDays("2026-12-30");
   const catalog = templates46h.length ? templates46h : buildDefaultTemplates46h();
   const incMap = indexarIncidencias(incidencias, days);
+  const workloadByDay = computeWorkloadScores(salesWeek);
+
   const modes = [
-    { key: "cobertura", label: "Opción A: Cobertura Operación y Servicio" },
+    { key: "cobertura", label: "Opción A: Carga de Trabajo (Operación/Servicio)" },
     { key: "rotacion", label: "Opción B: Máxima Rotación de IDs" },
-    { key: "borrador", label: "Opción C: Prioridad Borrador y Descansos" }
+    { key: "borrador", label: "Opción C: Prioridad Borrador Manual" }
   ];
+
   const variants = modes.map((m) => ({
     key: m.key,
     label: m.label,
     weekDays: days,
-    ...buildSingleCombination({ staffList, incMap, catalog, salesWeek, days, draftAssignments, mode: m.key, usedIds: new Set() })
+    ...buildSingleCombination({ staffList, incMap, catalog, salesWeek, workloadByDay, days, draftAssignments, mode: m.key })
   }));
-  return { variants, activeIndex: 0, ...variants[0] };
+
+  return { variants, activeIndex: 0, workloadByDay, ...variants[0] };
 }
