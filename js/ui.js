@@ -158,7 +158,10 @@ function renderVentas(container) {
           <tbody>
             ${appState.salesWeek
               .map((d, i) => {
-                const selectedLapsos = String(d.horasPico || "").split(",").map((s) => s.trim()).filter(Boolean);
+                const selectedLapsos = String(d.horasPico || "")
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean);
                 const picoBtns = PICO_LAPSOS.map((lap) => {
                   const active = selectedLapsos.includes(lap);
                   return `<button type="button" data-pico-i="${i}" data-lap="${lap}" class="${active ? "btn-primary" : ""}" style="padding:3px 6px;font-size:0.75rem;">${lap}</button>`;
@@ -193,7 +196,10 @@ function renderVentas(container) {
     btn.addEventListener("click", () => {
       const i = Number(btn.dataset.picoI);
       const lap = btn.dataset.lap;
-      const cur = String(appState.salesWeek[i].horasPico || "").split(",").map((s) => s.trim()).filter(Boolean);
+      const cur = String(appState.salesWeek[i].horasPico || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       const next = cur.includes(lap) ? cur.filter((x) => x !== lap) : [...cur, lap];
       appState.salesWeek[i].horasPico = next.join(", ");
       renderVentas(container);
@@ -211,7 +217,11 @@ function renderVentas(container) {
         (opt ? `<option value="">-- No usar --</option>` : "") +
         parsed.headers.map((h) => `<option value="${h}">${h}</option>`).join("");
     };
-    fill("#map-dia", false); fill("#map-importe", false); fill("#map-unidades", true); fill("#map-pedidos", true); fill("#map-tp", true);
+    fill("#map-dia", false);
+    fill("#map-importe", false);
+    fill("#map-unidades", true);
+    fill("#map-pedidos", true);
+    fill("#map-tp", true);
     container.querySelector("#csv-mapper-area").classList.remove("hidden");
   });
 
@@ -253,7 +263,9 @@ function renderVentas(container) {
 
 /* ==================== 2. PERSONAL + INCIDENCIAS ==================== */
 function renderPersonal(container) {
-  const esGestor = appState.session?.role === "gestor";
+  const role = appState.session?.role;
+  const isPelicano = role === "pelicano";
+  const canManageInc = role === "gestor" || role === "admin";
   const staffMap = Object.fromEntries(appState.staffList.map((s) => [s.id, s.nombre]));
 
   const pendientes = appState.incidencias.filter((i) => i.estado === "pendiente" || i.estado === "pendiente_validacion");
@@ -281,7 +293,7 @@ function renderPersonal(container) {
                 <td>
                   ${showActions && inc.estado === "pendiente" ? `<button data-edit-inc="${inc.id}">Editar</button>` : ""}
                   ${
-                    showActions && esGestor
+                    showActions && canManageInc
                       ? `<button data-act="ok" data-id="${inc.id}" data-tipo="${inc.tipo}">${inc.tipo === "incapacidad" ? "Validar" : "Autorizar"}</button>
                          ${inc.tipo !== "incapacidad" ? `<button data-act="no" data-id="${inc.id}" data-tipo="${inc.tipo}">Denegar</button>` : ""}`
                       : ""
@@ -296,7 +308,9 @@ function renderPersonal(container) {
       </table>
     </div>`;
 
-  container.innerHTML = `
+  const staffSection = isPelicano
+    ? ""
+    : `
     <section class="card">
       <h2>Alta / Edición de colaborador</h2>
       <form id="staff-form" class="grid-2">
@@ -343,8 +357,10 @@ function renderPersonal(container) {
           </tbody>
         </table>
       </div>
-    </section>
+    </section>`;
 
+  container.innerHTML = `
+    ${staffSection}
     <section class="card">
       <h2>Solicitud de incidencias</h2>
       <form id="inc-form" class="grid-2">
@@ -379,47 +395,50 @@ function renderPersonal(container) {
       ${renderIncTable("Denegadas", denegadas)}
     </section>`;
 
-  container.querySelector("#staff-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const stMsg = container.querySelector("#st-msg");
-    const id = container.querySelector("#st-id").value || undefined;
-    try {
-      await saveStaffMember({
-        id,
-        numEmpleado: container.querySelector("#st-num").value.trim(),
-        nombre: container.querySelector("#st-nombre").value.trim(),
-        puesto: container.querySelector("#st-puesto").value.trim(),
-        etiqueta: container.querySelector("#st-etiqueta").value,
-        defaultOffDay: container.querySelector("#st-off").value || "",
-        areaId: appState.areaId,
-        activo: true
+  const staffForm = container.querySelector("#staff-form");
+  if (staffForm) {
+    staffForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const stMsg = container.querySelector("#st-msg");
+      const id = container.querySelector("#st-id").value || undefined;
+      try {
+        await saveStaffMember({
+          id,
+          numEmpleado: container.querySelector("#st-num").value.trim(),
+          nombre: container.querySelector("#st-nombre").value.trim(),
+          puesto: container.querySelector("#st-puesto").value.trim(),
+          etiqueta: container.querySelector("#st-etiqueta").value,
+          defaultOffDay: container.querySelector("#st-off").value || "",
+          areaId: appState.areaId,
+          activo: true
+        });
+        stMsg.textContent = id ? "Colaborador actualizado." : "Colaborador guardado.";
+        e.target.reset();
+        container.querySelector("#st-id").value = "";
+      } catch (err) {
+        stMsg.textContent = `Error al guardar: ${err.message}`;
+      }
+    });
+
+    container.querySelectorAll("button[data-edit-staff]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const s = appState.staffList.find((x) => x.id === btn.dataset.editStaff);
+        if (!s) return;
+        container.querySelector("#st-id").value = s.id;
+        container.querySelector("#st-num").value = s.numEmpleado || "";
+        container.querySelector("#st-nombre").value = s.nombre || "";
+        container.querySelector("#st-puesto").value = s.puesto || "";
+        container.querySelector("#st-etiqueta").value = s.etiqueta || "Auxiliar";
+        container.querySelector("#st-off").value = s.defaultOffDay || "";
       });
-      stMsg.textContent = id ? "Colaborador actualizado." : "Colaborador guardado.";
-      e.target.reset();
-      container.querySelector("#st-id").value = "";
-    } catch (err) {
-      stMsg.textContent = `Error al guardar: ${err.message}`;
-    }
-  });
-
-  container.querySelectorAll("button[data-edit-staff]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const s = appState.staffList.find((x) => x.id === btn.dataset.editStaff);
-      if (!s) return;
-      container.querySelector("#st-id").value = s.id;
-      container.querySelector("#st-num").value = s.numEmpleado || "";
-      container.querySelector("#st-nombre").value = s.nombre || "";
-      container.querySelector("#st-puesto").value = s.puesto || "";
-      container.querySelector("#st-etiqueta").value = s.etiqueta || "Auxiliar";
-      container.querySelector("#st-off").value = s.defaultOffDay || "";
     });
-  });
 
-  container.querySelectorAll("button[data-del-staff]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (confirm("¿Eliminar este colaborador?")) await deleteStaffMember(btn.dataset.delStaff);
+    container.querySelectorAll("button[data-del-staff]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (confirm("¿Eliminar este colaborador?")) await deleteStaffMember(btn.dataset.delStaff);
+      });
     });
-  });
+  }
 
   const tipoEl = container.querySelector("#inc-tipo");
   const staffEl = container.querySelector("#inc-staff");
@@ -582,17 +601,15 @@ function renderReglas(container) {
 
 /* ==================== 4. HORARIOS + COMBINACIONES + BORRADOR ==================== */
 function renderHorarios(container) {
+  const isPelicano = appState.session?.role === "pelicano";
   const days = appState.ultimoResultado.weekDays?.length ? appState.ultimoResultado.weekDays : appState.weekDays;
   const catalog = appState.templates46h.length ? appState.templates46h : buildDefaultTemplates46h();
   const grupos = groupByEtiqueta(appState.ultimoResultado.asignaciones);
 
-  const variantTabs = appState.variants.length
+  const variantTabs = !isPelicano && appState.variants.length
     ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0;">
         ${appState.variants
-          .map(
-            (v, idx) =>
-              `<button type="button" data-var-idx="${idx}" class="${idx === appState.activeVariantIndex ? "btn-primary" : ""}">${v.label}</button>`
-          )
+          .map((v, idx) => `<button type="button" data-var-idx="${idx}" class="${idx === appState.activeVariantIndex ? "btn-primary" : ""}">${v.label}</button>`)
           .join("")}
       </div>`
     : "";
@@ -624,25 +641,18 @@ function renderHorarios(container) {
     )
     .join("");
 
-  container.innerHTML = `
-    <section class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <h2>Propuesta de horarios</h2>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <label style="flex-direction:row;align-items:center;gap:6px;">
-            1er día: <input id="week-start" type="date" value="${appState.weekStartIso}" />
-          </label>
-          <button id="btn-generar" class="btn-primary" type="button">Generar horario</button>
-          <button id="btn-guardar-sched" type="button">Guardar en Firebase</button>
-        </div>
-      </div>
-      <p class="muted">Semana: <strong>${appState.weekDays.map((d) => d.label).join(" · ")}</strong> · Rango: <strong>${appState.meta.rangoFechas}</strong></p>
-      <div id="sched-msg" class="muted" style="margin-top:6px;"></div>
-      ${variantTabs}
-      ${warningsHTML}
-      ${bloques || `<p class="muted">Pulsa "Generar horario" para calcular combinaciones.</p>`}
-    </section>
+  const controlsHTML = isPelicano
+    ? `<span class="muted">Modo lectura (pelicano)</span>`
+    : `
+      <label style="flex-direction:row;align-items:center;gap:6px;">
+        1er día: <input id="week-start" type="date" value="${appState.weekStartIso}" />
+      </label>
+      <button id="btn-generar" class="btn-primary" type="button">Generar horario</button>
+      <button id="btn-guardar-sched" type="button">Guardar en Firebase</button>`;
 
+  const draftSection = isPelicano
+    ? ""
+    : `
     <section class="card">
       <h3>Borrador de usuario (busca ID similar si no existe exacto)</h3>
       <div class="grid-2">
@@ -659,7 +669,22 @@ function renderHorarios(container) {
         <button id="btn-clear-draft" type="button">Limpiar borrador</button>
       </div>
       <p id="draft-msg" class="muted" style="margin-top:6px;">Colaboradores en borrador: <strong>${Object.keys(appState.draftAssignments).length}</strong></p>
+    </section>`;
+
+  container.innerHTML = `
+    <section class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <h2>Propuesta de horarios</h2>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">${controlsHTML}</div>
+      </div>
+      <p class="muted">Semana: <strong>${appState.weekDays.map((d) => d.label).join(" · ")}</strong> · Rango: <strong>${appState.meta.rangoFechas}</strong></p>
+      <div id="sched-msg" class="muted" style="margin-top:6px;"></div>
+      ${variantTabs}
+      ${warningsHTML}
+      ${bloques || `<p class="muted">Pulsa "Generar horario" o carga una semana del historial.</p>`}
     </section>
+
+    ${draftSection}
 
     <section class="card">
       <h3>Historial de horarios guardados (${appState.historialHorarios.length})</h3>
@@ -674,7 +699,7 @@ function renderHorarios(container) {
                 <td>${h.asignaciones?.length || 0}</td>
                 <td>
                   <button data-load-sched="${h.id}">Cargar</button>
-                  <button data-del-sched="${h.id}">Eliminar</button>
+                  ${isPelicano ? "" : `<button data-del-sched="${h.id}">Eliminar</button>`}
                 </td>
               </tr>`).join("")}
           </tbody>
@@ -688,12 +713,15 @@ function renderHorarios(container) {
     appState.meta.rangoFechas = `${appState.weekDays[0].iso} al ${appState.weekDays[6].iso}`;
   };
 
-  container.querySelector("#week-start").addEventListener("change", (e) => {
-    syncWeekRange(e.target.value);
-    renderHorarios(container);
-  });
+  const weekInput = container.querySelector("#week-start");
+  if (weekInput) {
+    weekInput.addEventListener("change", (e) => {
+      syncWeekRange(e.target.value);
+      renderHorarios(container);
+    });
+  }
 
-  container.querySelector("#btn-generar").addEventListener("click", () => {
+  container.querySelector("#btn-generar")?.addEventListener("click", () => {
     syncWeekRange(appState.weekStartIso);
     const res = generateScheduleVariants({
       staffList: appState.staffList,
@@ -718,7 +746,7 @@ function renderHorarios(container) {
     });
   });
 
-  container.querySelector("#btn-save-draft").addEventListener("click", () => {
+  container.querySelector("#btn-save-draft")?.addEventListener("click", () => {
     const staffId = container.querySelector("#draft-staff").value;
     const rawId = container.querySelector("#draft-id").value.trim();
     if (!staffId || !rawId) return;
@@ -727,12 +755,12 @@ function renderHorarios(container) {
     container.querySelector("#draft-msg").textContent = `Borrador guardado -> ID aplicado: ${match?.id || rawId}`;
   });
 
-  container.querySelector("#btn-clear-draft").addEventListener("click", () => {
+  container.querySelector("#btn-clear-draft")?.addEventListener("click", () => {
     appState.draftAssignments = {};
     renderHorarios(container);
   });
 
-  container.querySelector("#btn-guardar-sched").addEventListener("click", async () => {
+  container.querySelector("#btn-guardar-sched")?.addEventListener("click", async () => {
     const semanaId = appState.meta.numSemana || appState.weekStartIso;
     await saveGeneratedSchedule({ semanaId, areaId: appState.areaId, meta: appState.meta, ...appState.ultimoResultado });
     container.querySelector("#sched-msg").textContent = `Guardado en Firebase (${semanaId}).`;
