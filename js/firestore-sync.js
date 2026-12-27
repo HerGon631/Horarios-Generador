@@ -1,24 +1,9 @@
 import {
-  collection,
-  doc,
-  setDoc,
-  addDoc,
-  deleteDoc,
-  onSnapshot,
-  query,
-  where,
-  serverTimestamp
+  collection, doc, setDoc, addDoc, deleteDoc, onSnapshot, query, where, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { db } from "./firebase-config.js";
 
-export function subscribeAreaData({
-  areaId = "la-comer-en-tu-casa",
-  onStaff,
-  onTemplates,
-  onRules,
-  onSchedules,
-  onIncidencias
-}) {
+export function subscribeAreaData({ areaId, onStaff, onTemplates, onRules, onSchedules, onIncidencias }) {
   const unsubs = [
     onSnapshot(query(collection(db, "staff"), where("areaId", "==", areaId)), (snap) =>
       onStaff?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
@@ -46,7 +31,7 @@ export function saveStaffMember(emp) {
     puesto: emp.puesto || "",
     etiqueta: emp.etiqueta || "Auxiliar",
     defaultOffDay: emp.defaultOffDay || "",
-    areaId: emp.areaId || "la-comer-en-tu-casa",
+    areaId: emp.areaId,
     activo: emp.activo ?? true,
     updatedAt: serverTimestamp()
   };
@@ -54,13 +39,11 @@ export function saveStaffMember(emp) {
   return addDoc(collection(db, "staff"), { ...clean, createdAt: serverTimestamp() });
 }
 
-export function deleteStaffMember(id) {
-  return deleteDoc(doc(db, "staff", id));
-}
+export function deleteStaffMember(id) { return deleteDoc(doc(db, "staff", id)); }
 
 export function saveRule(rule) {
   const clean = {
-    areaId: rule.areaId || "la-comer-en-tu-casa",
+    areaId: rule.areaId,
     userId: rule.userId || "",
     titulo: rule.titulo || "",
     descripcion: rule.descripcion || "",
@@ -70,9 +53,7 @@ export function saveRule(rule) {
   return addDoc(collection(db, "rules"), { ...clean, createdAt: serverTimestamp() });
 }
 
-export function deleteRule(id) {
-  return deleteDoc(doc(db, "rules", id));
-}
+export function deleteRule(id) { return deleteDoc(doc(db, "rules", id)); }
 
 export function saveTemplate(areaId, tpl) {
   const safeId = String(tpl.id).replace(/[^\w\-]/g, "_");
@@ -82,6 +63,8 @@ export function saveTemplate(areaId, tpl) {
     { merge: true }
   );
 }
+
+export function deleteTemplate(docId) { return deleteDoc(doc(db, "schedule_templates", docId)); }
 
 export function updateIncidencia(id, patch) {
   return setDoc(doc(db, "incidencias", id), { ...patch, updatedAt: serverTimestamp() }, { merge: true });
@@ -95,6 +78,4 @@ export function saveGeneratedSchedule({ semanaId, areaId, meta, asignaciones, co
   );
 }
 
-export function deleteSavedSchedule(docId) {
-  return deleteDoc(doc(db, "schedules", docId));
-}
+export function deleteSavedSchedule(docId) { return deleteDoc(doc(db, "schedules", docId)); }
