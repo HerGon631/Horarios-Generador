@@ -41,7 +41,7 @@
   <div id="app-shell" class="hidden">
     <header class="topbar">
       <span id="brand-title">Pelican Horarios</span>
-      <select id="area-select"><option value="la-comer-en-tu-casa">La Comer en tu Casa</option></select>
+      <span id="area-label" class="muted"></span>
       <button id="btn-logout" type="button">Salir</button>
     </header>
     <nav class="bottom-nav" aria-label="Navegación">
@@ -78,7 +78,7 @@
     const errEl = document.getElementById("login-error");
     const container = document.getElementById("view-container");
     const navButtons = Array.from(document.querySelectorAll(".bottom-nav button"));
-    const areaSelect = document.getElementById("area-select");
+    const areaLabel = document.getElementById("area-label");
 
     const LOGIN_AREA_KEY = "pelican_login_area";
     let areasCatalog = [];
@@ -86,12 +86,20 @@
     let stopSync = null;
 
     const loadAuthAreas = async () => {
-      areasCatalog = await fetchAreasForAuth();
-      const opts = areasCatalog
-        .map((a) => `<option value="${a.id}" data-nombre="${a.nombre}">${a.nombre}</option>`)
-        .join("");
-      loginArea.innerHTML = `<option value="">Selecciona departamento</option>${opts}`;
-      regArea.innerHTML = `<option value="">Selecciona departamento</option>${opts}`;
+      try {
+        areasCatalog = await fetchAreasForAuth();
+        if (!areasCatalog.length) {
+          errEl.textContent = "No hay departamentos activos en Firestore (colección areas).";
+          return;
+        }
+        const opts = areasCatalog
+          .map((a) => `<option value="${a.id}" data-nombre="${a.nombre}">${a.nombre}</option>`)
+          .join("");
+        loginArea.innerHTML = `<option value="">Selecciona departamento</option>${opts}`;
+        regArea.innerHTML = `<option value="">Selecciona departamento</option>${opts}`;
+      } catch (err) {
+        errEl.textContent = `Error cargando departamentos: ${err.message}`;
+      }
     };
     loadAuthAreas();
 
@@ -139,7 +147,7 @@
           email: regForm["reg-email"].value.trim(),
           password: regForm["reg-password"].value,
           areaId: chosenArea,
-          areaNombre: opt?.dataset.nombre || "Área Operativa",
+          areaNombre: opt?.dataset.nombre || chosenArea,
           authKey: regForm["reg-auth-key"].value
         });
         if (role === "pelicano") {
@@ -178,14 +186,6 @@
       });
     };
 
-    areaSelect.addEventListener("change", () => {
-      const nextArea = areaSelect.value;
-      const obj = areasCatalog.find((d) => d.id === nextArea) || { id: nextArea, nombre: nextArea };
-      appState.meta.departamento = obj.nombre;
-      startSync(nextArea);
-      if (appState.activeView === "exportar") renderView(container);
-    });
-
     document.getElementById("btn-logout").addEventListener("click", () => {
       sessionStorage.removeItem(LOGIN_AREA_KEY);
       logoutUser();
@@ -209,26 +209,17 @@
       }
 
       appState.session = session;
-      const allowedIds = getAuthorizedAreas(session);
-      const allowedObjs =
-        session.role === "admin"
-          ? areasCatalog
-          : areasCatalog.filter((d) => allowedIds.includes(d.id));
+      const allowedIds = getAuthorizedAreas(session).map((x) => String(x).toLowerCase());
+      const matchedArea = areasCatalog.find(
+        (d) => d.id === requestedArea || allowedIds.includes(String(d.id).toLowerCase())
+      );
+      const activeArea = matchedArea?.id || requestedArea;
+      const activeNombre = matchedArea?.nombre || session.areaNombre || activeArea;
 
-      areaSelect.innerHTML = allowedObjs.map((a) => `<option value="${a.id}">${a.nombre}</option>`).join("");
-      const activeArea = allowedObjs.some((a) => a.id === requestedArea)
-        ? requestedArea
-        : (allowedObjs[0]?.id || session.areaId);
-      areaSelect.value = activeArea;
-
-      const activeObj = areasCatalog.find((d) => d.id === activeArea) || {
-        id: activeArea,
-        nombre: session.areaNombre || activeArea
-      };
-      appState.meta.departamento = activeObj.nombre;
+      areaLabel.textContent = `${activeNombre} (${session.role || "pelicano"})`;
+      appState.meta.departamento = activeNombre;
 
       applyRoleNav(session.role);
-
       loginView.classList.add("hidden");
       appShell.classList.remove("hidden");
 
