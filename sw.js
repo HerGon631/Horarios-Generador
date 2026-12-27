@@ -1,8 +1,6 @@
-const CACHE_NAME = "pelican-horarios-v3";
+const CACHE_NAME = "pelican-horarios-v4";
 
-self.addEventListener("install", (event) => {
-  self.skipWaiting();
-});
+self.addEventListener("install", () => self.skipWaiting());
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
