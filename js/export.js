@@ -113,9 +113,9 @@ export function buildScheduleDocumentHTML({ meta, asignaciones, weekDays = [], a
       </div>
     </div>
     <div class="meta-right">
-      <div><strong>Rango:</strong> ${rangoFechas}</div>
-      <div><strong>Fecha:</strong> ${new Date().toLocaleDateString("es-MX")}</div>
-    </div>
+ 			<div><strong>Rango:</strong> ${rangoFechas}</div>
+ 			<div><strong>Fecha Creación:</strong> ${new Date().toLocaleDateString("es-MX")}</div>
+		</div>
   </header>
   ${bloquesHTML || "<p>Sin colaboradores para mostrar. Genera un horario primero.</p>"}
   <footer class="firmas-jefes">
