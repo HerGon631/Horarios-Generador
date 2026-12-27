@@ -17,6 +17,9 @@
     <form id="login-form">
       <input id="login-email" type="email" placeholder="Correo electrónico" required />
       <input id="login-password" type="password" placeholder="Contraseña" required />
+      <select id="login-area" required>
+        <option value="">Selecciona departamento</option>
+      </select>
       <button class="btn-primary" type="submit">Entrar</button>
       <button id="btn-show-register" type="button">Crear cuenta</button>
     </form>
@@ -25,8 +28,8 @@
       <input id="reg-nombre" type="text" placeholder="Nombre completo" required />
       <input id="reg-email" type="email" placeholder="Correo electrónico" required />
       <input id="reg-password" type="password" placeholder="Contraseña (mín. 6 caracteres)" minlength="6" required />
-      <select id="reg-area">
-        <option value="default">Área Operativa (Opcional)</option>
+      <select id="reg-area" required>
+        <option value="">Selecciona departamento</option>
       </select>
       <button class="btn-primary" type="submit">Registrarme</button>
       <button id="btn-show-login" type="button">Ya tengo cuenta</button>
@@ -38,7 +41,7 @@
   <div id="app-shell" class="hidden">
     <header class="topbar">
       <span id="brand-title">Pelican Horarios</span>
-      <select id="area-select"><option value="default">Área Operativa</option></select>
+      <select id="area-select"><option value="la-comer-en-tu-casa">La Comer en tu Casa</option></select>
       <button id="btn-logout" type="button">Salir</button>
     </header>
     <nav class="bottom-nav" aria-label="Navegación">
@@ -52,7 +55,16 @@
   </div>
 
   <script type="module">
-    import { watchSession, loginUser, registerUser, fetchAreasForAuth, logoutUser } from "./js/auth.js";
+    import {
+      DEPARTAMENTOS,
+      watchSession,
+      loginUser,
+      registerUser,
+      fetchAreasForAuth,
+      isAreaAuthorized,
+      getAuthorizedAreas,
+      logoutUser
+    } from "./js/auth.js";
     import { subscribeAreaData } from "./js/firestore-sync.js";
     import { appState, initUI, renderView } from "./js/ui.js";
 
@@ -61,6 +73,7 @@
     const loginView = document.getElementById("login-view");
     const appShell = document.getElementById("app-shell");
     const loginForm = document.getElementById("login-form");
+    const loginArea = document.getElementById("login-area");
     const regForm = document.getElementById("register-form");
     const regArea = document.getElementById("reg-area");
     const errEl = document.getElementById("login-error");
@@ -68,14 +81,15 @@
     const navButtons = Array.from(document.querySelectorAll(".bottom-nav button"));
     const areaSelect = document.getElementById("area-select");
 
+    const LOGIN_AREA_KEY = "pelican_login_area";
     let uiInitialized = false;
     let stopSync = null;
 
     const loadAuthAreas = async () => {
       const areas = await fetchAreasForAuth();
-      regArea.innerHTML = areas
-        .map((a) => `<option value="${a.id}" data-nombre="${a.nombre}">${a.nombre}</option>`)
-        .join("");
+      const opts = areas.map((a) => `<option value="${a.id}" data-nombre="${a.nombre}">${a.nombre}</option>`).join("");
+      loginArea.innerHTML = `<option value="">Selecciona departamento</option>${opts}`;
+      regArea.innerHTML = `<option value="">Selecciona departamento</option>${opts}`;
     };
     loadAuthAreas();
 
@@ -94,9 +108,16 @@
     loginForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       errEl.textContent = "";
+      const chosenArea = loginArea.value;
+      if (!chosenArea) {
+        errEl.textContent = "Selecciona un departamento antes de entrar.";
+        return;
+      }
+      sessionStorage.setItem(LOGIN_AREA_KEY, chosenArea);
       try {
         await loginUser(loginForm["login-email"].value.trim(), loginForm["login-password"].value);
       } catch {
+        sessionStorage.removeItem(LOGIN_AREA_KEY);
         errEl.textContent = "Credenciales inválidas o usuario sin acceso.";
       }
     });
@@ -105,15 +126,22 @@
       e.preventDefault();
       errEl.textContent = "";
       const opt = regArea.selectedOptions[0];
+      const chosenArea = regArea.value;
+      if (!chosenArea) {
+        errEl.textContent = "Selecciona tu departamento.";
+        return;
+      }
+      sessionStorage.setItem(LOGIN_AREA_KEY, chosenArea);
       try {
         await registerUser({
           nombre: regForm["reg-nombre"].value.trim(),
           email: regForm["reg-email"].value.trim(),
           password: regForm["reg-password"].value,
-          areaId: regArea.value || "default",
+          areaId: chosenArea,
           areaNombre: opt?.dataset.nombre || "Área Operativa"
         });
       } catch (err) {
+        sessionStorage.removeItem(LOGIN_AREA_KEY);
         errEl.textContent = `No se pudo crear la cuenta: ${err.message}`;
       }
     });
@@ -123,12 +151,6 @@
       appState.areaId = areaId;
       stopSync = subscribeAreaData({
         areaId,
-        onAreas: (list) => {
-          appState.areas = list;
-          const options = list.length ? list : [{ id: "default", nombre: "Área Operativa" }];
-          areaSelect.innerHTML = options.map((a) => `<option value="${a.id}">${a.nombre}</option>`).join("");
-          areaSelect.value = options.some((a) => a.id === appState.areaId) ? appState.areaId : options[0].id;
-        },
         onStaff: (list) => { appState.staffList = list; if (appState.activeView === "personal") renderView(container); },
         onTemplates: (list) => { appState.templates46h = list; if (appState.activeView === "reglas") renderView(container); },
         onRules: (list) => { appState.reglasList = list; if (appState.activeView === "reglas") renderView(container); },
@@ -137,24 +159,56 @@
       });
     };
 
-    areaSelect.addEventListener("change", () => startSync(areaSelect.value));
-    document.getElementById("btn-logout").addEventListener("click", logoutUser);
+    areaSelect.addEventListener("change", () => {
+      const nextArea = areaSelect.value;
+      const obj = DEPARTAMENTOS.find((d) => d.id === nextArea) || DEPARTAMENTOS[0];
+      appState.meta.departamento = obj.nombre;
+      startSync(nextArea);
+      if (appState.activeView === "exportar") renderView(container);
+    });
 
-    watchSession((session) => {
-      appState.session = session;
-      loginView.classList.toggle("hidden", Boolean(session));
-      appShell.classList.toggle("hidden", !session);
-      if (session) {
-        const initialArea = session.areaId || "default";
-        appState.areaId = initialArea;
-        if (session.areaNombre) appState.meta.departamento = session.areaNombre;
-        startSync(initialArea);
-        if (!uiInitialized) { initUI(container, navButtons); uiInitialized = true; }
-        else renderView(container);
-      } else if (stopSync) {
-        stopSync();
-        stopSync = null;
+    document.getElementById("btn-logout").addEventListener("click", () => {
+      sessionStorage.removeItem(LOGIN_AREA_KEY);
+      logoutUser();
+    });
+
+    watchSession(async (session) => {
+      if (!session) {
+        appState.session = null;
+        loginView.classList.remove("hidden");
+        appShell.classList.add("hidden");
+        if (stopSync) { stopSync(); stopSync = null; }
+        return;
       }
+
+      const requestedArea = sessionStorage.getItem(LOGIN_AREA_KEY) || session.areaId;
+      if (!isAreaAuthorized(session, requestedArea)) {
+        errEl.textContent = "Tu usuario no tiene autorizado el departamento seleccionado.";
+        sessionStorage.removeItem(LOGIN_AREA_KEY);
+        await logoutUser();
+        return;
+      }
+
+      appState.session = session;
+      const allowedIds = getAuthorizedAreas(session);
+      const allowedObjs =
+        session.role === "admin"
+          ? DEPARTAMENTOS
+          : DEPARTAMENTOS.filter((d) => allowedIds.includes(d.id));
+
+      areaSelect.innerHTML = allowedObjs.map((a) => `<option value="${a.id}">${a.nombre}</option>`).join("");
+      const activeArea = allowedObjs.some((a) => a.id === requestedArea) ? requestedArea : allowedObjs[0].id;
+      areaSelect.value = activeArea;
+
+      const activeObj = DEPARTAMENTOS.find((d) => d.id === activeArea) || DEPARTAMENTOS[0];
+      appState.meta.departamento = activeObj.nombre;
+
+      loginView.classList.add("hidden");
+      appShell.classList.remove("hidden");
+
+      startSync(activeArea);
+      if (!uiInitialized) { initUI(container, navButtons); uiInitialized = true; }
+      else renderView(container);
     });
   </script>
 </body>
