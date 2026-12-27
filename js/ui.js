@@ -1,8 +1,8 @@
 // js/ui.js
 import { parseCSVText, buildTargetWeekSales } from "./csv-mapper.js";
 import { crearSolicitudIncidencia, resolverIncidencia } from "./incidencias.js";
-import { generateSchedule, buildWeekDays } from "./engine.js";
-import { parseTemplatesCSV } from "./templates-46h.js";
+import { generateScheduleVariants, findSimilarTemplate, buildWeekDays } from "./engine.js";
+import { buildDefaultTemplates46h, parseTemplatesCSV } from "./templates-46h.js";
 import { buildScheduleDocumentHTML, openSchedulePrintOrPDF, groupByEtiqueta } from "./export.js";
 import {
   saveStaffMember,
@@ -16,15 +16,7 @@ import {
 } from "./firestore-sync.js";
 
 const BASE_DIAS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
-const HORAS_PICO_OPCIONES = [
-  "",
-  "06:00-09:00",
-  "09:00-12:00",
-  "12:00-15:00",
-  "15:00-18:00",
-  "18:00-21:00",
-  "12:00-15:00, 18:00-20:00"
-];
+const PICO_LAPSOS = ["06-09", "09-12", "12-15", "15-18", "18-21", "21-23"];
 
 function defaultSalesWeek() {
   return BASE_DIAS.map((dia) => ({
@@ -74,7 +66,6 @@ function calcVacationDaysExcludingOff(inicio, fin, staffId) {
 export const appState = {
   activeView: "ventas",
   areaId: "la-comer-en-tu-casa",
-  areas: [],
   session: null,
   weekStartIso: "2026-12-30",
   weekDays: buildWeekDays("2026-12-30"),
@@ -84,7 +75,10 @@ export const appState = {
   templates46h: [],
   reglasList: [],
   historialHorarios: [],
-  ultimoResultado: { asignaciones: [], coberturaPorDia: {}, weekDays: buildWeekDays("2026-12-30") },
+  draftAssignments: {},
+  variants: [],
+  activeVariantIndex: 0,
+  ultimoResultado: { asignaciones: [], coberturaPorDia: {}, warnings: [], weekDays: buildWeekDays("2026-12-30") },
   meta: {
     razonSocial: "",
     division: "",
@@ -118,15 +112,15 @@ export function renderView(container) {
   (views[appState.activeView] || renderVentas)(container);
 }
 
-/* ==================== 1. VENTAS + HORAS PICO + OPERACIÓN ==================== */
+/* ==================== 1. VENTAS ==================== */
 function renderVentas(container) {
   const total = appState.salesWeek.reduce((s, d) => s + Number(d.importe || 0), 0);
 
   const rangeInputs = (i, prefix, startVal, endVal) => `
     <div style="display:flex;align-items:center;gap:4px;white-space:nowrap;">
-      <input data-i="${i}" data-f="${prefix}Inicio" type="time" value="${startVal || ""}" style="width:98px;" />
+      <input data-i="${i}" data-f="${prefix}Inicio" type="time" value="${startVal || ""}" style="width:96px;" />
       <span>a</span>
-      <input data-i="${i}" data-f="${prefix}Fin" type="time" value="${endVal || ""}" style="width:98px;" />
+      <input data-i="${i}" data-f="${prefix}Fin" type="time" value="${endVal || ""}" style="width:96px;" />
     </div>`;
 
   container.innerHTML = `
@@ -152,7 +146,7 @@ function renderVentas(container) {
         <h2>Módulos diarios: Venta, Horas Pico y Horarios</h2>
         <button id="btn-recalc-pesos" class="btn-primary" type="button">Recalcular pesos</button>
       </div>
-      <p class="muted">Total semanal estimado: <strong>$${total.toLocaleString("es-MX")}</strong></p>
+      <p class="muted">Total semanal estimado: <strong>$${total.toLocaleString("es-MX")}</strong> · Operación y Servicio guían cobertura; Tienda queda a criterio.</p>
       <div class="table-wrap">
         <table class="data-table">
           <thead>
@@ -164,18 +158,20 @@ function renderVentas(container) {
           <tbody>
             ${appState.salesWeek
               .map((d, i) => {
-                const picoOpts = HORAS_PICO_OPCIONES.map(
-                  (op) => `<option value="${op}" ${d.horasPico === op ? "selected" : ""}>${op || "-- Seleccionar --"}</option>`
-                ).join("");
+                const selectedLapsos = String(d.horasPico || "").split(",").map((s) => s.trim()).filter(Boolean);
+                const picoBtns = PICO_LAPSOS.map((lap) => {
+                  const active = selectedLapsos.includes(lap);
+                  return `<button type="button" data-pico-i="${i}" data-lap="${lap}" class="${active ? "btn-primary" : ""}" style="padding:3px 6px;font-size:0.75rem;">${lap}</button>`;
+                }).join("");
                 return `
                   <tr>
                     <td><strong>${d.dia}</strong></td>
-                    <td><input data-i="${i}" data-f="importe" type="number" step="0.01" value="${d.importe}" style="width:92px;" /></td>
-                    <td><input data-i="${i}" data-f="unidades" type="number" value="${d.unidades || 0}" style="width:68px;" /></td>
-                    <td><input data-i="${i}" data-f="pedidos" type="number" value="${d.pedidos || 0}" style="width:68px;" /></td>
-                    <td><input data-i="${i}" data-f="ticketPromedio" type="number" step="0.01" value="${d.ticketPromedio || 0}" style="width:82px;" /></td>
+                    <td><input data-i="${i}" data-f="importe" type="number" step="0.01" value="${d.importe}" style="width:90px;" /></td>
+                    <td><input data-i="${i}" data-f="unidades" type="number" value="${d.unidades || 0}" style="width:66px;" /></td>
+                    <td><input data-i="${i}" data-f="pedidos" type="number" value="${d.pedidos || 0}" style="width:66px;" /></td>
+                    <td><input data-i="${i}" data-f="ticketPromedio" type="number" step="0.01" value="${d.ticketPromedio || 0}" style="width:80px;" /></td>
                     <td><strong>${d.pesoVenta || 0}%</strong></td>
-                    <td><select data-i="${i}" data-f="horasPico">${picoOpts}</select></td>
+                    <td><div style="display:flex;flex-wrap:wrap;gap:3px;min-width:155px;">${picoBtns}</div></td>
                     <td>${rangeInputs(i, "operacion", d.operacionInicio, d.operacionFin)}</td>
                     <td>${rangeInputs(i, "servicio", d.servicioInicio, d.servicioFin)}</td>
                     <td>${rangeInputs(i, "tienda", d.tiendaInicio, d.tiendaFin)}</td>
@@ -193,6 +189,17 @@ function renderVentas(container) {
     renderVentas(container);
   });
 
+  container.querySelectorAll("button[data-pico-i]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const i = Number(btn.dataset.picoI);
+      const lap = btn.dataset.lap;
+      const cur = String(appState.salesWeek[i].horasPico || "").split(",").map((s) => s.trim()).filter(Boolean);
+      const next = cur.includes(lap) ? cur.filter((x) => x !== lap) : [...cur, lap];
+      appState.salesWeek[i].horasPico = next.join(", ");
+      renderVentas(container);
+    });
+  });
+
   let parsed = null;
   container.querySelector("#csv-file").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
@@ -204,11 +211,7 @@ function renderVentas(container) {
         (opt ? `<option value="">-- No usar --</option>` : "") +
         parsed.headers.map((h) => `<option value="${h}">${h}</option>`).join("");
     };
-    fill("#map-dia", false);
-    fill("#map-importe", false);
-    fill("#map-unidades", true);
-    fill("#map-pedidos", true);
-    fill("#map-tp", true);
+    fill("#map-dia", false); fill("#map-importe", false); fill("#map-unidades", true); fill("#map-pedidos", true); fill("#map-tp", true);
     container.querySelector("#csv-mapper-area").classList.remove("hidden");
   });
 
@@ -228,7 +231,7 @@ function renderVentas(container) {
     renderVentas(container);
   });
 
-  container.querySelectorAll("input[data-f], select[data-f]").forEach((el) => {
+  container.querySelectorAll("input[data-f]").forEach((el) => {
     el.addEventListener("change", () => {
       const i = Number(el.dataset.i);
       const f = el.dataset.f;
@@ -298,11 +301,12 @@ function renderPersonal(container) {
       <h2>Alta / Edición de colaborador</h2>
       <form id="staff-form" class="grid-2">
         <input id="st-id" type="hidden" />
+        <label>N° Empleado: <input id="st-num" placeholder="Ej. 10452" required /></label>
         <label>Nombre completo: <input id="st-nombre" required /></label>
         <label>Puesto: <input id="st-puesto" placeholder="Ej. Armador General" /></label>
         <label>Etiqueta:
           <select id="st-etiqueta">
-            <option>Administrativo</option><option>Auxiliar</option><option>Apoyo</option><option>Capacitación</option>
+            <option>Administrativo</option><option>Auxiliar</option><option>Capacitación</option><option>Apoyo</option>
           </select>
         </label>
         <label>Descanso predeterminado (OFF, opcional):
@@ -318,12 +322,13 @@ function renderPersonal(container) {
       <h3>Personal registrado (${appState.staffList.length})</h3>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Nombre</th><th>Puesto</th><th>Etiqueta</th><th>Descanso OFF</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>N° Empleado</th><th>Nombre</th><th>Puesto</th><th>Etiqueta</th><th>Descanso OFF</th><th>Acciones</th></tr></thead>
           <tbody>
             ${appState.staffList
               .map(
                 (s) => `
               <tr>
+                <td><strong>${s.numEmpleado || "-"}</strong></td>
                 <td>${s.nombre}</td>
                 <td>${s.puesto || "-"}</td>
                 <td>${s.etiqueta || "Auxiliar"}</td>
@@ -346,7 +351,7 @@ function renderPersonal(container) {
         <input id="inc-edit-id" type="hidden" />
         <label>Colaborador:
           <select id="inc-staff">
-            ${appState.staffList.map((s) => `<option value="${s.id}">${s.nombre} (${s.etiqueta || "Auxiliar"})</option>`).join("")}
+            ${appState.staffList.map((s) => `<option value="${s.id}">${s.numEmpleado ? s.numEmpleado + " - " : ""}${s.nombre}</option>`).join("")}
           </select>
         </label>
         <label>Tipo:
@@ -381,6 +386,7 @@ function renderPersonal(container) {
     try {
       await saveStaffMember({
         id,
+        numEmpleado: container.querySelector("#st-num").value.trim(),
         nombre: container.querySelector("#st-nombre").value.trim(),
         puesto: container.querySelector("#st-puesto").value.trim(),
         etiqueta: container.querySelector("#st-etiqueta").value,
@@ -401,6 +407,7 @@ function renderPersonal(container) {
       const s = appState.staffList.find((x) => x.id === btn.dataset.editStaff);
       if (!s) return;
       container.querySelector("#st-id").value = s.id;
+      container.querySelector("#st-num").value = s.numEmpleado || "";
       container.querySelector("#st-nombre").value = s.nombre || "";
       container.querySelector("#st-puesto").value = s.puesto || "";
       container.querySelector("#st-etiqueta").value = s.etiqueta || "Auxiliar";
@@ -432,10 +439,9 @@ function renderPersonal(container) {
 
     if (t === "vacaciones") {
       const info = calcVacationDaysExcludingOff(inicioEl.value, finEl.value, staffEl.value);
-      counterEl.textContent =
-        info.totalDias > 0
-          ? `Vacaciones hábiles: ${info.diasHabiles} día(s) · Descansos OFF excluidos: ${info.diasOff} (Rango: ${info.totalDias} días)`
-          : "";
+      counterEl.textContent = info.totalDias > 0
+        ? `Vacaciones hábiles: ${info.diasHabiles} día(s) · Descansos OFF excluidos: ${info.diasOff}`
+        : "";
     } else if (t === "incapacidad") {
       const d = calcDaysBetween(inicioEl.value, finEl.value);
       counterEl.textContent = d > 0 ? `Días de incapacidad: ${d} día(s)` : "";
@@ -462,32 +468,16 @@ function renderPersonal(container) {
 
     try {
       if (editId) {
-        await updateIncidencia(editId, {
-          staffId: staffEl.value,
-          tipo: t,
-          fechaInicio: fInicio,
-          fechaFin: fFin,
-          detalle: detalleFinal
-        });
+        await updateIncidencia(editId, { staffId: staffEl.value, tipo: t, fechaInicio: fInicio, fechaFin: fFin, detalle: detalleFinal });
         msg.textContent = "Incidencia actualizada.";
       } else {
-        await crearSolicitudIncidencia({
-          staffId: staffEl.value,
-          areaId: appState.areaId,
-          tipo: t,
-          fechaInicio: fInicio,
-          fechaFin: fFin,
-          detalle: detalleFinal,
-          creadoPorUid: appState.session?.uid || "anon"
-        });
+        await crearSolicitudIncidencia({ staffId: staffEl.value, areaId: appState.areaId, tipo: t, fechaInicio: fInicio, fechaFin: fFin, detalle: detalleFinal, creadoPorUid: appState.session?.uid || "anon" });
         msg.textContent = "Solicitud registrada.";
       }
       e.target.reset();
       container.querySelector("#inc-edit-id").value = "";
       syncIncUI();
-    } catch (err) {
-      msg.textContent = `Error: ${err.message}`;
-    }
+    } catch (err) { msg.textContent = `Error: ${err.message}`; }
   });
 
   container.querySelectorAll("button[data-edit-inc]").forEach((btn) => {
@@ -506,19 +496,13 @@ function renderPersonal(container) {
 
   container.querySelectorAll("button[data-act]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const nuevoEstado =
-        btn.dataset.act === "no" ? "denegada" : btn.dataset.tipo === "incapacidad" ? "validada" : "autorizada";
-      await resolverIncidencia({
-        incidenciaId: btn.dataset.id,
-        tipo: btn.dataset.tipo,
-        nuevoEstado,
-        session: appState.session
-      });
+      const nuevoEstado = btn.dataset.act === "no" ? "denegada" : btn.dataset.tipo === "incapacidad" ? "validada" : "autorizada";
+      await resolverIncidencia({ incidenciaId: btn.dataset.id, tipo: btn.dataset.tipo, nuevoEstado, session: appState.session });
     });
   });
 }
 
-/* ==================== 3. REGLAS + CSV DE IDs PROPIOS ==================== */
+/* ==================== 3. REGLAS + CSV DE IDs ==================== */
 function renderReglas(container) {
   container.innerHTML = `
     <section class="card">
@@ -540,9 +524,7 @@ function renderReglas(container) {
         <table class="data-table">
           <thead><tr><th>Regla</th><th>Descripción</th><th>Acciones</th></tr></thead>
           <tbody>
-            ${appState.reglasList
-              .map(
-                (r) => `
+            ${appState.reglasList.map((r) => `
               <tr>
                 <td><strong>${r.titulo}</strong></td>
                 <td>${r.descripcion}</td>
@@ -550,9 +532,7 @@ function renderReglas(container) {
                   <button data-edit-rule="${r.id}">Editar</button>
                   <button data-del-rule="${r.id}">Eliminar</button>
                 </td>
-              </tr>`
-              )
-              .join("")}
+              </tr>`).join("")}
           </tbody>
         </table>
       </div>
@@ -564,15 +544,10 @@ function renderReglas(container) {
     if (!file) return;
     try {
       const list = parseTemplatesCSV(await file.text());
-      if (!list.length) {
-        msg.textContent = "No se detectaron IDs válidos. Verifica que exista una columna ID y días (Miércoles..Martes).";
-        return;
-      }
+      if (!list.length) { msg.textContent = "No se detectaron IDs válidos."; return; }
       for (const tpl of list) await saveTemplate(appState.areaId, tpl);
       msg.textContent = `Se cargaron ${list.length} IDs en ${appState.meta.departamento || appState.areaId}.`;
-    } catch (err) {
-      msg.textContent = `Error al cargar CSV: ${err.message}`;
-    }
+    } catch (err) { msg.textContent = `Error al cargar CSV: ${err.message}`; }
   });
 
   container.querySelector("#rule-form").addEventListener("submit", async (e) => {
@@ -580,6 +555,7 @@ function renderReglas(container) {
     await saveRule({
       id: container.querySelector("#rule-id").value || undefined,
       areaId: appState.areaId,
+      userId: appState.session?.uid || "",
       titulo: container.querySelector("#rule-title").value.trim(),
       descripcion: container.querySelector("#rule-desc").value.trim()
     });
@@ -604,23 +580,41 @@ function renderReglas(container) {
   });
 }
 
-/* ==================== 4. HORARIOS + HISTORIAL ==================== */
+/* ==================== 4. HORARIOS + COMBINACIONES + BORRADOR ==================== */
 function renderHorarios(container) {
   const days = appState.ultimoResultado.weekDays?.length ? appState.ultimoResultado.weekDays : appState.weekDays;
+  const catalog = appState.templates46h.length ? appState.templates46h : buildDefaultTemplates46h();
   const grupos = groupByEtiqueta(appState.ultimoResultado.asignaciones);
+
+  const variantTabs = appState.variants.length
+    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0;">
+        ${appState.variants
+          .map(
+            (v, idx) =>
+              `<button type="button" data-var-idx="${idx}" class="${idx === appState.activeVariantIndex ? "btn-primary" : ""}">${v.label}</button>`
+          )
+          .join("")}
+      </div>`
+    : "";
+
+  const warningsHTML = appState.ultimoResultado.warnings?.length
+    ? `<div class="muted" style="background:#fff8db;padding:8px 10px;border-radius:8px;margin-bottom:8px;">
+        <strong>Ajustes por ID similar:</strong> ${appState.ultimoResultado.warnings.join(" · ")}
+       </div>`
+    : "";
 
   const bloques = Array.from(grupos.entries())
     .map(
       ([etiqueta, items]) => `
     <h3>${etiqueta} (${items.length})</h3>
     <div class="table-wrap"><table class="data-table">
-      <thead><tr><th>Colaborador</th><th>ID</th>${days.map((d) => `<th>${d.label}</th>`).join("")}</tr></thead>
+      <thead><tr><th>N° Empleado</th><th>Colaborador / ID</th>${days.map((d) => `<th>${d.label}</th>`).join("")}</tr></thead>
       <tbody>${items
         .map(
           (emp) => `
         <tr>
-          <td>${emp.nombre}</td>
-          <td>${emp.idHorario}</td>
+          <td><strong>${emp.numEmpleado || "-"}</strong></td>
+          <td><strong>${emp.nombre}</strong><br><small class="muted">ID: ${emp.idHorario}</small></td>
           ${days.map((d) => `<td class="shift-cell flag-${emp.dias?.[d.key]?.flag || "off"}">${emp.dias?.[d.key]?.text || "OFF"}</td>`).join("")}
         </tr>`
         )
@@ -642,9 +636,29 @@ function renderHorarios(container) {
           <button id="btn-guardar-sched" type="button">Guardar en Firebase</button>
         </div>
       </div>
-      <p class="muted">Semana actual: <strong>${appState.weekDays.map((d) => d.label).join(" · ")}</strong> · Rango: <strong>${appState.meta.rangoFechas}</strong></p>
+      <p class="muted">Semana: <strong>${appState.weekDays.map((d) => d.label).join(" · ")}</strong> · Rango: <strong>${appState.meta.rangoFechas}</strong></p>
       <div id="sched-msg" class="muted" style="margin-top:6px;"></div>
-      ${bloques || `<p class="muted">Pulsa "Generar horario" para calcular la semana.</p>`}
+      ${variantTabs}
+      ${warningsHTML}
+      ${bloques || `<p class="muted">Pulsa "Generar horario" para calcular combinaciones.</p>`}
+    </section>
+
+    <section class="card">
+      <h3>Borrador de usuario (busca ID similar si no existe exacto)</h3>
+      <div class="grid-2">
+        <label>Colaborador:
+          <select id="draft-staff">
+            ${appState.staffList.map((s) => `<option value="${s.id}">${s.numEmpleado ? s.numEmpleado + " - " : ""}${s.nombre}</option>`).join("")}
+          </select>
+        </label>
+        <label>ID deseado o texto:
+          <input id="draft-id" list="tpl-datalist" placeholder="Ej. 425_MJOSDLM_1308" />
+          <datalist id="tpl-datalist">${catalog.map((t) => `<option value="${t.id}"></option>`).join("")}</datalist>
+        </label>
+        <button id="btn-save-draft" type="button">Guardar en borrador</button>
+        <button id="btn-clear-draft" type="button">Limpiar borrador</button>
+      </div>
+      <p id="draft-msg" class="muted" style="margin-top:6px;">Colaboradores en borrador: <strong>${Object.keys(appState.draftAssignments).length}</strong></p>
     </section>
 
     <section class="card">
@@ -653,9 +667,7 @@ function renderHorarios(container) {
         <table class="data-table">
           <thead><tr><th>Semana</th><th>Rango</th><th>Colaboradores</th><th>Acciones</th></tr></thead>
           <tbody>
-            ${appState.historialHorarios
-              .map(
-                (h) => `
+            ${appState.historialHorarios.map((h) => `
               <tr>
                 <td><strong>${h.semanaId}</strong></td>
                 <td>${h.meta?.rangoFechas || "-"}</td>
@@ -664,9 +676,7 @@ function renderHorarios(container) {
                   <button data-load-sched="${h.id}">Cargar</button>
                   <button data-del-sched="${h.id}">Eliminar</button>
                 </td>
-              </tr>`
-              )
-              .join("")}
+              </tr>`).join("")}
           </tbody>
         </table>
       </div>
@@ -685,24 +695,46 @@ function renderHorarios(container) {
 
   container.querySelector("#btn-generar").addEventListener("click", () => {
     syncWeekRange(appState.weekStartIso);
-    appState.ultimoResultado = generateSchedule({
+    const res = generateScheduleVariants({
       staffList: appState.staffList,
       incidencias: appState.incidencias,
       templates46h: appState.templates46h,
       salesWeek: appState.salesWeek,
-      weekDays: appState.weekDays
+      weekDays: appState.weekDays,
+      draftAssignments: appState.draftAssignments
     });
+    appState.variants = res.variants;
+    appState.activeVariantIndex = 0;
+    appState.ultimoResultado = res.variants[0];
+    renderHorarios(container);
+  });
+
+  container.querySelectorAll("button[data-var-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.varIdx);
+      appState.activeVariantIndex = idx;
+      appState.ultimoResultado = appState.variants[idx];
+      renderHorarios(container);
+    });
+  });
+
+  container.querySelector("#btn-save-draft").addEventListener("click", () => {
+    const staffId = container.querySelector("#draft-staff").value;
+    const rawId = container.querySelector("#draft-id").value.trim();
+    if (!staffId || !rawId) return;
+    const match = findSimilarTemplate(rawId, {}, catalog);
+    appState.draftAssignments[staffId] = { idHorario: match?.id || rawId, dias: match?.dias || {} };
+    container.querySelector("#draft-msg").textContent = `Borrador guardado -> ID aplicado: ${match?.id || rawId}`;
+  });
+
+  container.querySelector("#btn-clear-draft").addEventListener("click", () => {
+    appState.draftAssignments = {};
     renderHorarios(container);
   });
 
   container.querySelector("#btn-guardar-sched").addEventListener("click", async () => {
     const semanaId = appState.meta.numSemana || appState.weekStartIso;
-    await saveGeneratedSchedule({
-      semanaId,
-      areaId: appState.areaId,
-      meta: appState.meta,
-      ...appState.ultimoResultado
-    });
+    await saveGeneratedSchedule({ semanaId, areaId: appState.areaId, meta: appState.meta, ...appState.ultimoResultado });
     container.querySelector("#sched-msg").textContent = `Guardado en Firebase (${semanaId}).`;
   });
 
@@ -710,11 +742,7 @@ function renderHorarios(container) {
     btn.addEventListener("click", () => {
       const h = appState.historialHorarios.find((x) => x.id === btn.dataset.loadSched);
       if (!h) return;
-      appState.ultimoResultado = {
-        asignaciones: h.asignaciones || [],
-        coberturaPorDia: h.coberturaPorDia || {},
-        weekDays: h.weekDays || appState.weekDays
-      };
+      appState.ultimoResultado = { asignaciones: h.asignaciones || [], coberturaPorDia: h.coberturaPorDia || {}, warnings: [], weekDays: h.weekDays || appState.weekDays };
       if (h.meta) appState.meta = { ...appState.meta, ...h.meta };
       renderHorarios(container);
     });
@@ -722,16 +750,14 @@ function renderHorarios(container) {
 
   container.querySelectorAll("button[data-del-sched]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (confirm("¿Eliminar este horario guardado de Firebase?")) {
-        await deleteSavedSchedule(btn.dataset.delSched);
-      }
+      if (confirm("¿Eliminar este horario guardado de Firebase?")) await deleteSavedSchedule(btn.dataset.delSched);
     });
   });
 }
 
-/* ==================== 5. EXPORTAR + PREVISUALIZACIÓN ==================== */
+/* ==================== 5. EXPORTAR ==================== */
 function renderExportar(container) {
-  const deptoFijo = appState.session?.areaNombre || appState.meta.departamento || "La Comer en tu Casa";
+  const deptoFijo = appState.meta.departamento || appState.session?.areaNombre || "La Comer en tu Casa";
   appState.meta.departamento = deptoFijo;
   const m = appState.meta;
   const days = appState.ultimoResultado.weekDays?.length ? appState.ultimoResultado.weekDays : appState.weekDays;
