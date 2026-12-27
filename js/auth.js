@@ -23,11 +23,7 @@ export async function fetchAreasForAuth() {
     .map((d) => {
       const data = d.data() || {};
       const activo = data.activo === false || data.activo === "false" ? false : true;
-      return {
-        id: d.id,
-        nombre: data.nombre || d.id,
-        activo
-      };
+      return { id: d.id, nombre: data.nombre || d.id, activo };
     })
     .filter((a) => a.activo)
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
@@ -42,8 +38,7 @@ export function getAuthorizedAreas(profile = {}) {
 export function isAreaAuthorized(profile = {}, areaId) {
   if (!areaId) return false;
   if (profile.role === "admin") return true;
-  const allowed = getAuthorizedAreas(profile);
-  return allowed.includes(areaId);
+  return getAuthorizedAreas(profile).includes(areaId);
 }
 
 async function resolveGestorKey(areaId) {
@@ -54,9 +49,7 @@ async function resolveGestorKey(areaId) {
       if (data.byArea && data.byArea[areaId]) return String(data.byArea[areaId]);
       if (data.gestorKey) return String(data.gestorKey);
     }
-  } catch {
-    // Si falla la lectura, usa el respaldo
-  }
+  } catch {}
   return GESTOR_AUTH_KEY_FALLBACK;
 }
 
@@ -78,7 +71,6 @@ export async function registerUser({ email, password, areaId, areaNombre, authKe
     allowedAreas: [areaId],
     createdAt: serverTimestamp()
   });
-
   return { user: cred.user, role };
 }
 
