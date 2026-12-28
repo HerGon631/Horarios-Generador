@@ -16,14 +16,25 @@ import { auth, db } from "./firebase-config.js";
 
 const GESTOR_AUTH_KEY_FALLBACK = "CAMBIA-ESTA-CLAVE";
 
+function humanizeAreaId(id = "") {
+  return String(id)
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .trim();
+}
+
 export async function fetchAreasForAuth() {
-  const snap = await getDocs(collection(db, "areas"));
+  const snap = await getDocs(collection(db, "area"));
   if (snap.empty) return [];
   return snap.docs
     .map((d) => {
       const data = d.data() || {};
       const activo = data.activo === false || data.activo === "false" ? false : true;
-      return { id: d.id, nombre: data.nombre || d.id, activo };
+      return {
+        id: d.id,
+        nombre: data.nombre || humanizeAreaId(d.id),
+        activo
+      };
     })
     .filter((a) => a.activo)
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
