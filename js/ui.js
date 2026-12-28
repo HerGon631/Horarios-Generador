@@ -1,8 +1,13 @@
 // js/ui.js
 import { parseCSVText, buildTargetWeekSales } from "./csv-mapper.js";
 import { crearSolicitudIncidencia, resolverIncidencia } from "./incidencias.js";
-import { generateScheduleVariants, findSimilarTemplate, buildWeekDays } from "./engine.js";
-import { buildDefaultTemplates46h, parseTemplatesCSV } from "./templates-46h.js";
+import {
+  generateScheduleVariants,
+  findBestTemplateForManualDraft,
+  computeWorkloadScores,
+  buildWeekDays
+} from "./engine.js";
+import { buildDefaultTemplates46h, parseTemplatesCSV, getTotalHours } from "./templates-46h.js";
 import { buildScheduleDocumentHTML, openSchedulePrintOrPDF, groupByEtiqueta } from "./export.js";
 import {
   saveStaffMember,
@@ -10,6 +15,7 @@ import {
   saveRule,
   deleteRule,
   saveTemplate,
+  deleteTemplate,
   updateIncidencia,
   saveGeneratedSchedule,
   deleteSavedSchedule
@@ -63,6 +69,21 @@ function calcVacationDaysExcludingOff(inicio, fin, staffId) {
   return { totalDias, diasHabiles: totalDias - diasOff, diasOff };
 }
 
+function getTemplateSemaphoreClass(tpl) {
+  if (tpl.colorOverride === "yellow") return "tpl-yellow";
+  if (tpl.colorOverride === "red") return "tpl-red";
+  if (tpl.colorOverride === "green") return "flag-ok";
+
+  const activeHours = BASE_DIAS
+    .map((d) => getTotalHours(tpl.dias?.[d] || "OFF"))
+    .filter((h) => h > 0);
+  if (!activeHours.length) return "flag-off";
+  const avg = activeHours.reduce((a, b) => a + b, 0) / activeHours.length;
+  if (avg < 9) return "tpl-yellow";
+  if (avg > 9) return "tpl-red";
+  return "flag-ok";
+}
+
 export const appState = {
   activeView: "ventas",
   areaId: "la-comer-en-tu-casa",
@@ -114,6 +135,7 @@ export function renderView(container) {
 
 /* ==================== 1. VENTAS ==================== */
 function renderVentas(container) {
+  const workloadByDay = computeWorkloadScores(appState.salesWeek);
   const total = appState.salesWeek.reduce((s, d) => s + Number(d.importe || 0), 0);
 
   const rangeInputs = (i, prefix, startVal, endVal) => `
@@ -143,16 +165,16 @@ function renderVentas(container) {
 
     <section class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-        <h2>Módulos diarios: Venta, Horas Pico y Horarios</h2>
-        <button id="btn-recalc-pesos" class="btn-primary" type="button">Recalcular pesos</button>
+        <h2>Módulos diarios: Venta, Carga de Trabajo y Horarios</h2>
+        <button id="btn-recalc-pesos" class="btn-primary" type="button">Recalcular carga</button>
       </div>
-      <p class="muted">Total semanal estimado: <strong>$${total.toLocaleString("es-MX")}</strong> · Operación y Servicio guían cobertura; Tienda queda a criterio.</p>
+      <p class="muted">Total semanal estimado: <strong>$${total.toLocaleString("es-MX")}</strong> · Carga % contempla importe, unidades, pedidos y horas pico.</p>
       <div class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
               <th>Día</th><th>Importe ($)</th><th>Unidades</th><th>Pedidos</th><th>Ticket Prom.</th>
-              <th>Peso %</th><th>Horas Pico</th><th>Operación</th><th>Servicio</th><th>Tienda</th>
+              <th>Carga %</th><th>Horas Pico</th><th>Operación</th><th>Servicio</th><th>Tienda</th>
             </tr>
           </thead>
           <tbody>
@@ -173,7 +195,7 @@ function renderVentas(container) {
                     <td><input data-i="${i}" data-f="unidades" type="number" value="${d.unidades || 0}" style="width:66px;" /></td>
                     <td><input data-i="${i}" data-f="pedidos" type="number" value="${d.pedidos || 0}" style="width:66px;" /></td>
                     <td><input data-i="${i}" data-f="ticketPromedio" type="number" step="0.01" value="${d.ticketPromedio || 0}" style="width:80px;" /></td>
-                    <td><strong>${d.pesoVenta || 0}%</strong></td>
+                    <td><strong>${workloadByDay[d.dia] ?? 0}%</strong></td>
                     <td><div style="display:flex;flex-wrap:wrap;gap:3px;min-width:155px;">${picoBtns}</div></td>
                     <td>${rangeInputs(i, "operacion", d.operacionInicio, d.operacionFin)}</td>
                     <td>${rangeInputs(i, "servicio", d.servicioInicio, d.servicioFin)}</td>
@@ -252,11 +274,6 @@ function renderVentas(container) {
   });
 
   container.querySelector("#btn-recalc-pesos").addEventListener("click", () => {
-    const sum = appState.salesWeek.reduce((s, d) => s + Number(d.importe || 0), 0);
-    appState.salesWeek = appState.salesWeek.map((d) => ({
-      ...d,
-      pesoVenta: sum > 0 ? Number(((Number(d.importe || 0) / sum) * 100).toFixed(1)) : 0
-    }));
     renderVentas(container);
   });
 }
@@ -325,7 +342,7 @@ function renderPersonal(container) {
         </label>
         <label>Descanso predeterminado (OFF, opcional):
           <select id="st-off">
-            <option value="">-- Automático según venta --</option>
+            <option value="">-- Automático según carga --</option>
             ${BASE_DIAS.map((d) => `<option value="${d}">${d}</option>`).join("")}
           </select>
         </label>
@@ -490,7 +507,15 @@ function renderPersonal(container) {
         await updateIncidencia(editId, { staffId: staffEl.value, tipo: t, fechaInicio: fInicio, fechaFin: fFin, detalle: detalleFinal });
         msg.textContent = "Incidencia actualizada.";
       } else {
-        await crearSolicitudIncidencia({ staffId: staffEl.value, areaId: appState.areaId, tipo: t, fechaInicio: fInicio, fechaFin: fFin, detalle: detalleFinal, creadoPorUid: appState.session?.uid || "anon" });
+        await crearSolicitudIncidencia({
+          staffId: staffEl.value,
+          areaId: appState.areaId,
+          tipo: t,
+          fechaInicio: fInicio,
+          fechaFin: fFin,
+          detalle: detalleFinal,
+          creadoPorUid: appState.session?.uid || "anon"
+        });
         msg.textContent = "Solicitud registrada.";
       }
       e.target.reset();
@@ -521,14 +546,52 @@ function renderPersonal(container) {
   });
 }
 
-/* ==================== 3. REGLAS + CSV DE IDs ==================== */
+/* ==================== 3. REGLAS + CSV DE IDs + SEMÁFORO 9H ==================== */
 function renderReglas(container) {
+  const catalog = appState.templates46h.length ? appState.templates46h : buildDefaultTemplates46h();
+
   container.innerHTML = `
     <section class="card">
       <h2>Cargar CSV de IDs propios</h2>
       <p class="muted">Columnas sugeridas: <code>ID, Descripción, Miércoles, Jueves, Viernes, Sábado, Domingo, Lunes, Martes</code></p>
       <input id="tpl-csv-file" type="file" accept=".csv,text/csv" />
-      <p id="tpl-msg" class="muted" style="margin-top:8px;">IDs guardados en este departamento: <strong>${appState.templates46h.length}</strong></p>
+      <p id="tpl-msg" class="muted" style="margin-top:8px;">IDs activos en este departamento: <strong>${catalog.length}</strong> · Amarillo &lt; 9h · Rojo &gt; 9h</p>
+
+      <div class="table-wrap" style="margin-top:10px;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>ID</th><th>Descripción</th>
+              ${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}
+              <th>Color</th><th>Acción</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${catalog
+              .map(
+                (tpl, idx) => `
+              <tr class="${getTemplateSemaphoreClass(tpl)}">
+                <td><input data-tpl-idx="${idx}" data-tf="id" value="${tpl.id}" style="width:130px;" /></td>
+                <td><input data-tpl-idx="${idx}" data-tf="descripcion" value="${tpl.descripcion || ""}" style="width:120px;" /></td>
+                ${BASE_DIAS.map((d) => `<td><input data-tpl-idx="${idx}" data-td="${d}" value="${tpl.dias?.[d] || "OFF"}" style="width:88px;" /></td>`).join("")}
+                <td>
+                  <select data-tpl-idx="${idx}" data-tf="colorOverride">
+                    <option value="" ${!tpl.colorOverride ? "selected" : ""}>Auto (9h)</option>
+                    <option value="yellow" ${tpl.colorOverride === "yellow" ? "selected" : ""}>Amarillo</option>
+                    <option value="red" ${tpl.colorOverride === "red" ? "selected" : ""}>Rojo</option>
+                    <option value="green" ${tpl.colorOverride === "green" ? "selected" : ""}>Verde</option>
+                  </select>
+                </td>
+                <td>
+                  <button type="button" data-save-tpl="${idx}">Guardar</button>
+                  ${tpl.docId ? `<button type="button" data-del-tpl="${tpl.docId}">Borrar</button>` : ""}
+                </td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <section class="card">
@@ -569,6 +632,31 @@ function renderReglas(container) {
     } catch (err) { msg.textContent = `Error al cargar CSV: ${err.message}`; }
   });
 
+  container.querySelectorAll("button[data-save-tpl]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.saveTpl);
+      const base = catalog[idx];
+      const dias = { ...(base.dias || {}) };
+      container.querySelectorAll(`input[data-tpl-idx="${idx}"][data-td]`).forEach((inp) => {
+        dias[inp.dataset.td] = inp.value.trim() || "OFF";
+      });
+      const updated = {
+        id: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="id"]`).value.trim(),
+        descripcion: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="descripcion"]`).value.trim(),
+        colorOverride: container.querySelector(`select[data-tpl-idx="${idx}"][data-tf="colorOverride"]`).value,
+        dias
+      };
+      await saveTemplate(appState.areaId, updated);
+      container.querySelector("#tpl-msg").textContent = `ID "${updated.id}" guardado.`;
+    });
+  });
+
+  container.querySelectorAll("button[data-del-tpl]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (confirm("¿Eliminar este ID de plantilla?")) await deleteTemplate(btn.dataset.delTpl);
+    });
+  });
+
   container.querySelector("#rule-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     await saveRule({
@@ -599,7 +687,7 @@ function renderReglas(container) {
   });
 }
 
-/* ==================== 4. HORARIOS + COMBINACIONES + BORRADOR ==================== */
+/* ==================== 4. HORARIOS + BORRADOR MANUAL EN BLANCO ==================== */
 function renderHorarios(container) {
   const isPelicano = appState.session?.role === "pelicano";
   const days = appState.ultimoResultado.weekDays?.length ? appState.ultimoResultado.weekDays : appState.weekDays;
@@ -616,7 +704,7 @@ function renderHorarios(container) {
 
   const warningsHTML = appState.ultimoResultado.warnings?.length
     ? `<div class="muted" style="background:#fff8db;padding:8px 10px;border-radius:8px;margin-bottom:8px;">
-        <strong>Ajustes por ID similar:</strong> ${appState.ultimoResultado.warnings.join(" · ")}
+        <strong>Ajustes / Borrador manual:</strong> ${appState.ultimoResultado.warnings.join(" · ")}
        </div>`
     : "";
 
@@ -654,21 +742,29 @@ function renderHorarios(container) {
     ? ""
     : `
     <section class="card">
-      <h3>Borrador de usuario (busca ID similar si no existe exacto)</h3>
-      <div class="grid-2">
+      <h3>Borrador manual en blanco (busca ID adecuado al generar)</h3>
+      <div class="grid-2" style="margin-bottom:10px;">
         <label>Colaborador:
           <select id="draft-staff">
             ${appState.staffList.map((s) => `<option value="${s.id}">${s.numEmpleado ? s.numEmpleado + " - " : ""}${s.nombre}</option>`).join("")}
           </select>
         </label>
-        <label>ID deseado o texto:
-          <input id="draft-id" list="tpl-datalist" placeholder="Ej. 425_MJOSDLM_1308" />
-          <datalist id="tpl-datalist">${catalog.map((t) => `<option value="${t.id}"></option>`).join("")}</datalist>
-        </label>
-        <button id="btn-save-draft" type="button">Guardar en borrador</button>
-        <button id="btn-clear-draft" type="button">Limpiar borrador</button>
       </div>
-      <p id="draft-msg" class="muted" style="margin-top:6px;">Colaboradores en borrador: <strong>${Object.keys(appState.draftAssignments).length}</strong></p>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr>${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}</tr></thead>
+          <tbody>
+            <tr>
+              ${BASE_DIAS.map((d) => `<td><input id="draft-day-${d}" placeholder="06:00-15:00 o OFF" style="width:105px;" /></td>`).join("")}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+        <button id="btn-save-draft" type="button">Guardar borrador manual</button>
+        <button id="btn-clear-draft" type="button">Limpiar borradores</button>
+      </div>
+      <p id="draft-msg" class="muted" style="margin-top:6px;">Colaboradores con borrador manual: <strong>${Object.keys(appState.draftAssignments).length}</strong></p>
     </section>`;
 
   container.innerHTML = `
@@ -748,11 +844,16 @@ function renderHorarios(container) {
 
   container.querySelector("#btn-save-draft")?.addEventListener("click", () => {
     const staffId = container.querySelector("#draft-staff").value;
-    const rawId = container.querySelector("#draft-id").value.trim();
-    if (!staffId || !rawId) return;
-    const match = findSimilarTemplate(rawId, {}, catalog);
-    appState.draftAssignments[staffId] = { idHorario: match?.id || rawId, dias: match?.dias || {} };
-    container.querySelector("#draft-msg").textContent = `Borrador guardado -> ID aplicado: ${match?.id || rawId}`;
+    if (!staffId) return;
+    const manualDays = {};
+    for (const d of BASE_DIAS) {
+      const val = container.querySelector(`#draft-day-${d}`).value.trim();
+      if (val) manualDays[d] = val;
+    }
+    if (!Object.keys(manualDays).length) return;
+    appState.draftAssignments[staffId] = manualDays;
+    const match = findBestTemplateForManualDraft(manualDays, catalog);
+    container.querySelector("#draft-msg").textContent = `Borrador guardado -> ID sugerido: ${match?.id || "SIN_ID"}`;
   });
 
   container.querySelector("#btn-clear-draft")?.addEventListener("click", () => {
