@@ -70,12 +70,8 @@
       logoutUser
     } from "./js/auth.js";
 
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker
-        .register("./sw.js", { updateViaCache: "none" })
-        .then((reg) => reg.update())
-        .catch(() => {});
-    }
+    const LOGIN_AREA_KEY = "pelican_login_area";
+    const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 
     const loginView = document.getElementById("login-view");
     const appShell = document.getElementById("app-shell");
@@ -88,12 +84,54 @@
     const navButtons = Array.from(document.querySelectorAll(".bottom-nav button"));
     const areaLabel = document.getElementById("area-label");
 
-    const LOGIN_AREA_KEY = "pelican_login_area";
     let areasCatalog = [];
     let uiMod = null;
     let syncMod = null;
     let uiInitialized = false;
     let stopSync = null;
+    let idleTimer = null;
+
+    const forceLogoutAndReload = async (reason = "") => {
+      try {
+        sessionStorage.removeItem(LOGIN_AREA_KEY);
+        await logoutUser();
+      } catch {}
+      if (reason) sessionStorage.setItem("pelican_notice", reason);
+      window.location.reload();
+    };
+
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (!appShell.classList.contains("hidden")) {
+          forceLogoutAndReload("Sesión cerrada por inactividad.");
+        }
+      }, IDLE_TIMEOUT_MS);
+    };
+
+    ["pointerdown", "keydown", "scroll", "touchstart"].forEach((ev) => {
+      window.addEventListener(ev, resetIdleTimer, { passive: true });
+    });
+    resetIdleTimer();
+
+    const savedNotice = sessionStorage.getItem("pelican_notice");
+    if (savedNotice) {
+      errEl.textContent = savedNotice;
+      sessionStorage.removeItem("pelican_notice");
+    }
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker
+        .register("./sw.js", { updateViaCache: "none" })
+        .then((reg) => reg.update())
+        .catch(() => {});
+
+      navigator.serviceWorker.addEventListener("message", (event) => {
+        if (event.data?.type === "SW_UPDATED") {
+          forceLogoutAndReload("Se detectó una actualización. Inicia sesión nuevamente.");
+        }
+      });
+    }
 
     document.getElementById("btn-show-register").addEventListener("click", () => {
       errEl.textContent = "";
