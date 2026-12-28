@@ -30,26 +30,28 @@ export async function fetchAreasForAuth() {
     .map((d) => {
       const data = d.data() || {};
       const activo = data.activo === false || data.activo === "false" ? false : true;
-      return {
-        id: d.id,
-        nombre: data.nombre || humanizeAreaId(d.id),
-        activo
-      };
+      return { id: d.id, nombre: data.nombre || humanizeAreaId(d.id), activo };
     })
     .filter((a) => a.activo)
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
 }
 
 export function getAuthorizedAreas(profile = {}) {
-  const list = Array.isArray(profile.allowedAreas) ? profile.allowedAreas : [];
-  if (profile.areaId && !list.includes(profile.areaId)) list.unshift(profile.areaId);
-  return list;
+  if (profile.role === "admin") {
+    return Array.isArray(profile.allowedAreas) && profile.allowedAreas.length
+      ? profile.allowedAreas
+      : profile.areaId
+        ? [profile.areaId]
+        : [];
+  }
+  return profile.areaId ? [profile.areaId] : [];
 }
 
 export function isAreaAuthorized(profile = {}, areaId) {
   if (!areaId) return false;
   if (profile.role === "admin") return true;
-  return getAuthorizedAreas(profile).includes(areaId);
+  const boundArea = String(profile.areaId || "").trim().toLowerCase();
+  return boundArea !== "" && boundArea === String(areaId).trim().toLowerCase();
 }
 
 async function resolveGestorKey(areaId) {
