@@ -66,7 +66,17 @@
     } from "./js/auth.js";
 
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("./sw.js").catch(() => {});
+      navigator.serviceWorker
+        .register("./sw.js", { updateViaCache: "none" })
+        .then((reg) => reg.update())
+        .catch(() => {});
+
+      navigator.serviceWorker.addEventListener("message", (event) => {
+        if (event.data?.type === "SW_UPDATED" && !sessionStorage.getItem("sw_reloaded")) {
+          sessionStorage.setItem("sw_reloaded", "1");
+          window.location.reload();
+        }
+      });
     }
 
     const loginView = document.getElementById("login-view");
@@ -190,6 +200,7 @@
 
     document.getElementById("btn-logout").addEventListener("click", () => {
       sessionStorage.removeItem(LOGIN_AREA_KEY);
+      sessionStorage.removeItem("sw_reloaded");
       logoutUser();
     });
 
