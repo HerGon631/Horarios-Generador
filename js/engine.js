@@ -4,13 +4,8 @@ import { filtrarIncidenciasActivas } from "./incidencias.js";
 export const ETIQUETA_ORDER = ["Administrativo", "Auxiliar", "Capacitación", "Apoyo"];
 const DAY_KEYS_BY_JS = ["DOMINGO", "LUNES", "MARTES", "MIERCOLES", "JUEVES", "VIERNES", "SABADO"];
 const DAY_SHORT_BY_KEY = {
-  DOMINGO: "Dom",
-  LUNES: "Lun",
-  MARTES: "Mar",
-  MIERCOLES: "Mié",
-  JUEVES: "Jue",
-  VIERNES: "Vie",
-  SABADO: "Sáb"
+  DOMINGO: "Dom", LUNES: "Lun", MARTES: "Mar", MIERCOLES: "Mié",
+  JUEVES: "Jue", VIERNES: "Vie", SABADO: "Sáb"
 };
 
 export function buildWeekDays(startDateIso) {
@@ -33,10 +28,7 @@ export function computeWorkloadScores(salesWeek = []) {
   const maxPed = Math.max(1, ...salesWeek.map((d) => Number(d.pedidos || 0)));
 
   const raw = salesWeek.map((d) => {
-    const picoCount = String(d.horasPico || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean).length;
+    const picoCount = String(d.horasPico || "").split(",").map((s) => s.trim()).filter(Boolean).length;
     const score =
       (Number(d.importe || 0) / maxImp) * 0.45 +
       (Number(d.unidades || 0) / maxUni) * 0.2 +
@@ -49,25 +41,22 @@ export function computeWorkloadScores(salesWeek = []) {
   return Object.fromEntries(raw.map((r) => [r.dia, Number(((r.score / total) * 100).toFixed(1))]));
 }
 
+export function extractStartSlots(catalog = []) {
+  const slots = new Set();
+  for (const tpl of catalog) {
+    for (const v of Object.values(tpl.dias || {})) {
+      const norm = normalizeShiftText(v);
+      const m = norm.match(/^(\d{2}:\d{2})-\d{2}:\d{2}$/);
+      if (m) slots.add(m[1]);
+    }
+  }
+  return Array.from(slots).sort();
+}
+
 function toMinutes(hhmm) {
   if (!hhmm || !hhmm.includes(":")) return null;
   const [h, m] = hhmm.split(":").map(Number);
   return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
-}
-
-function coversWindow(shiftStr, startHHMM, endHHMM) {
-  const norm = normalizeShiftText(shiftStr);
-  if (!norm || norm === "OFF") return false;
-  const m = norm.match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
-  if (!m) return false;
-  const sStart = Number(m[1]) * 60 + Number(m[2]);
-  let sEnd = Number(m[3]) * 60 + Number(m[4]);
-  if (sEnd <= sStart) sEnd += 1440;
-  const wStart = toMinutes(startHHMM);
-  let wEnd = toMinutes(endHHMM);
-  if (wStart === null || wEnd === null) return true;
-  if (wEnd <= wStart) wEnd += 1440;
-  return sStart <= wStart && sEnd >= wEnd;
 }
 
 export function findBestTemplateForManualDraft(manualDays = {}, catalog = []) {
@@ -77,80 +66,89 @@ export function findBestTemplateForManualDraft(manualDays = {}, catalog = []) {
 
   let best = catalog[0];
   let bestScore = -Infinity;
-
   for (const tpl of catalog) {
     let score = 0;
     for (const [dayKey, rawVal] of entries) {
       const desired = normalizeShiftText(rawVal);
       const tplVal = normalizeShiftText(tpl.dias?.[dayKey] || "OFF");
-      const desOff = desired === "OFF";
-      const tplOff = tplVal === "OFF";
-      if (desOff === tplOff) score += 20;
+      if ((desired === "OFF") === (tplVal === "OFF")) score += 20;
       if (desired === tplVal) score += 50;
-      else if (!desOff && !tplOff) {
+      else if (desired !== "OFF" && tplVal !== "OFF") {
         const dStart = toMinutes(desired.split("-")[0]) ?? 0;
         const tStart = toMinutes(tplVal.split("-")[0]) ?? 0;
         score += Math.max(0, 25 - Math.abs(dStart - tStart) / 15);
       }
     }
-    if (score > bestScore) {
-      bestScore = score;
-      best = tpl;
-    }
+    if (score > bestScore) { bestScore = score; best = tpl; }
   }
   return best;
 }
 
-// Compatibilidad estable hacia atrás para llamadas heredadas por ID o borrador
 export function findSimilarTemplate(desiredId = "", desiredDays = {}, catalog = []) {
   if (!catalog.length) return null;
   if (desiredDays && Object.values(desiredDays).some((v) => String(v || "").trim() !== "")) {
     return findBestTemplateForManualDraft(desiredDays, catalog);
   }
-  const exact = catalog.find((t) => t.id === desiredId);
-  if (exact) return exact;
-  const needle = String(desiredId || "").trim().toLowerCase();
-  if (needle) {
-    const partial = catalog.find((t) => String(t.id || "").toLowerCase().includes(needle));
-    if (partial) return partial;
-  }
-  return catalog[0];
+  return catalog.find((t) => t.id === desiredId) || catalog[0];
 }
 
-function indexarIncidencias(incidencias, weekDays) {
+function indexarIncidencias(incidencias, weekDays, staffList) {
   const activas = filtrarIncidenciasActivas(incidencias);
+  const staffMap = new Map(staffList.map((s) => [s.id, s]));
   const porStaff = new Map();
+
   for (const inc of activas) {
     if (!porStaff.has(inc.staffId)) {
       porStaff.set(inc.staffId, {
         incapacidadDias: new Set(),
         vacacionesDias: new Set(),
-        solicitudDescanso: new Set()
+        solicitudDescanso: new Set(),
+        extraOffDays: 0
       });
     }
     const bucket = porStaff.get(inc.staffId);
+    const emp = staffMap.get(inc.staffId);
+    const offKey = emp?.defaultOffDay || "";
+
+    const start = new Date(`${inc.fechaInicio}T12:00:00`);
+    const end = new Date(`${inc.fechaFin || inc.fechaInicio}T12:00:00`);
+    const cruzadaConOff = Boolean(offKey) && inc.tipo === "vacaciones" && weekDays.some(
+      (wd) => wd.iso >= inc.fechaInicio && wd.iso <= (inc.fechaFin || inc.fechaInicio) && wd.key === offKey
+    );
+
+    const effectiveEnd = new Date(end);
+    if (cruzadaConOff) {
+      effectiveEnd.setDate(effectiveEnd.getDate() + 1);
+      bucket.extraOffDays += 1;
+    }
+    const effEndIso = effectiveEnd.toISOString().slice(0, 10);
+
     for (const wd of weekDays) {
-      if (wd.iso >= inc.fechaInicio && wd.iso <= inc.fechaFin) {
+      if (wd.iso >= inc.fechaInicio && wd.iso <= effEndIso) {
         if (inc.tipo === "incapacidad") bucket.incapacidadDias.add(wd.key);
         else if (inc.tipo === "vacaciones") bucket.vacacionesDias.add(wd.key);
         else if (inc.tipo === "descanso") bucket.solicitudDescanso.add(wd.key);
       }
     }
+    void start;
   }
   return porStaff;
 }
 
+function getTemplateStartSlot(tpl, days) {
+  for (const wd of days) {
+    const norm = normalizeShiftText(tpl.dias?.[wd.key] || "OFF");
+    const m = norm.match(/^(\d{2}:\d{2})-\d{2}:\d{2}$/);
+    if (m) return m[1];
+  }
+  return "";
+}
+
 function buildSingleCombination({
-  staffList,
-  incMap,
-  catalog,
-  salesWeek,
-  workloadByDay,
-  days,
-  draftAssignments,
-  mode
+  staffList, incMap, catalog, salesWeek, workloadByDay, days, draftAssignments, distributionTargets, mode
 }) {
   const salesByDay = Object.fromEntries(salesWeek.map((d) => [d.dia, d]));
+  const remainingQuota = { ...(distributionTargets || {}) };
   const usedIds = new Set();
   const asignaciones = [];
   const coberturaPorDia = Object.fromEntries(days.map((d) => [d.key, 0]));
@@ -159,39 +157,40 @@ function buildSingleCombination({
   for (const emp of staffList) {
     if (emp.activo === false) continue;
     const inc = incMap.get(emp.id) || {
-      incapacidadDias: new Set(),
-      vacacionesDias: new Set(),
-      solicitudDescanso: new Set()
+      incapacidadDias: new Set(), vacacionesDias: new Set(), solicitudDescanso: new Set(), extraOffDays: 0
     };
+    if (inc.extraOffDays > 0) {
+      warnings.push(`${emp.nombre}: vacaciones cruzadas con descanso (+${inc.extraOffDays} día OFF sumado).`);
+    }
+
     const rawDraft = draftAssignments?.[emp.id] || null;
     const manualDays = rawDraft?.dias && typeof rawDraft.dias === "object" ? rawDraft.dias : rawDraft;
-    const hasManualEntries =
-      manualDays && Object.values(manualDays).some((v) => String(v || "").trim() !== "");
+    const hasManualEntries = manualDays && Object.values(manualDays).some((v) => String(v || "").trim() !== "");
 
     let elegido = null;
     if (hasManualEntries) {
       elegido = findBestTemplateForManualDraft(manualDays, catalog);
-      warnings.push(`${emp.nombre}: borrador manual emparejado con ID "${elegido?.id || "SIN_ID"}".`);
     } else {
       const ranked = [...catalog].sort((a, b) => {
         const score = (tpl) => {
           let s = 0;
-          if (usedIds.has(tpl.id)) s -= mode === "rotacion" ? 140 : 30;
+          const slot = getTemplateStartSlot(tpl, days);
+          if (slot && (remainingQuota[slot] || 0) > 0) s += 300;
+          if (usedIds.has(tpl.id)) s -= mode === "rotacion" ? 140 : 25;
           for (const wd of days) {
             const shift = normalizeShiftText(tpl.dias?.[wd.key] || "OFF");
             const isOff = shift === "OFF";
-            const sale = salesByDay[wd.key] || {};
             const carga = Number(workloadByDay[wd.key] || 0);
             if (isOff) {
               if (emp.defaultOffDay && wd.key === emp.defaultOffDay) s += 180;
               if (inc.solicitudDescanso.has(wd.key)) s += 100;
               s -= carga * 2;
             } else {
-              if (coversWindow(shift, sale.operacionInicio, sale.operacionFin)) s += 35 + carga * 0.5;
-              if (coversWindow(shift, sale.servicioInicio, sale.servicioFin)) s += 35 + carga * 0.5;
+              s += carga * 0.5;
               if (mode === "cobertura") s += getTotalHours(shift) * 2;
             }
           }
+          void salesByDay;
           return s;
         };
         return score(b) - score(a);
@@ -199,6 +198,10 @@ function buildSingleCombination({
       elegido = ranked[0];
     }
 
+    const chosenSlot = elegido ? getTemplateStartSlot(elegido, days) : "";
+    if (chosenSlot && (remainingQuota[chosenSlot] || 0) > 0) {
+      remainingQuota[chosenSlot] -= 1;
+    }
     if (elegido?.id) usedIds.add(elegido.id);
 
     const diasEvaluados = {};
@@ -235,20 +238,16 @@ function buildSingleCombination({
 }
 
 export function generateScheduleVariants({
-  staffList = [],
-  incidencias = [],
-  templates46h = [],
-  salesWeek = [],
-  weekDays = [],
-  draftAssignments = {}
+  staffList = [], incidencias = [], templates46h = [], salesWeek = [],
+  weekDays = [], draftAssignments = {}, distributionTargets = {}
 }) {
   const days = weekDays.length ? weekDays : buildWeekDays("2026-12-30");
   const catalog = templates46h.length ? templates46h : buildDefaultTemplates46h();
-  const incMap = indexarIncidencias(incidencias, days);
+  const incMap = indexarIncidencias(incidencias, days, staffList);
   const workloadByDay = computeWorkloadScores(salesWeek);
 
   const modes = [
-    { key: "cobertura", label: "Opción A: Carga de Trabajo (Operación/Servicio)" },
+    { key: "cobertura", label: "Opción A: Distribución + Carga %" },
     { key: "rotacion", label: "Opción B: Máxima Rotación de IDs" },
     { key: "borrador", label: "Opción C: Prioridad Borrador Manual" }
   ];
@@ -258,14 +257,7 @@ export function generateScheduleVariants({
     label: m.label,
     weekDays: days,
     ...buildSingleCombination({
-      staffList,
-      incMap,
-      catalog,
-      salesWeek,
-      workloadByDay,
-      days,
-      draftAssignments,
-      mode: m.key
+      staffList, incMap, catalog, salesWeek, workloadByDay, days, draftAssignments, distributionTargets, mode: m.key
     })
   }));
 
