@@ -1,5 +1,5 @@
-// sw.js — Forzar actualización inmediata y evitar caché obsoleta en código
-const SW_VERSION = "pelican-horarios-2026-12-28-live";
+// sw.js — Notifica actualización y evita caché obsoleta de código
+const SW_VERSION = "pelican-horarios-2026-12-28-v9";
 const STATIC_CACHE = `static-${SW_VERSION}`;
 
 self.addEventListener("install", (event) => {
@@ -26,8 +26,6 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(req.url);
   const sameOrigin = url.origin === self.location.origin;
-
-  // Nunca servir desde caché HTML, JS, CSS ni manifest
   const isAppAsset =
     sameOrigin &&
     (req.mode === "navigate" ||
@@ -43,7 +41,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Para imágenes/íconos: red primero, respaldo en caché solo si falla la red
   event.respondWith(
     (async () => {
       try {
