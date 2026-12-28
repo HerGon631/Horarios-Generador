@@ -1,4 +1,4 @@
-const CACHE_NAME = "pelican-horarios-v5";
+const CACHE_NAME = "pelican-horarios-v6";
 
 self.addEventListener("install", () => self.skipWaiting());
 
