@@ -3,7 +3,15 @@ import { filtrarIncidenciasActivas } from "./incidencias.js";
 
 export const ETIQUETA_ORDER = ["Administrativo", "Auxiliar", "Capacitación", "Apoyo"];
 const DAY_KEYS_BY_JS = ["DOMINGO", "LUNES", "MARTES", "MIERCOLES", "JUEVES", "VIERNES", "SABADO"];
-const DAY_SHORT_BY_KEY = { DOMINGO: "Dom", LUNES: "Lun", MARTES: "Mar", MIERCOLES: "Mié", JUEVES: "Jue", VIERNES: "Vie", SABADO: "Sáb" };
+const DAY_SHORT_BY_KEY = {
+  DOMINGO: "Dom",
+  LUNES: "Lun",
+  MARTES: "Mar",
+  MIERCOLES: "Mié",
+  JUEVES: "Jue",
+  VIERNES: "Vie",
+  SABADO: "Sáb"
+};
 
 export function buildWeekDays(startDateIso) {
   const base = startDateIso ? new Date(`${startDateIso}T12:00:00`) : new Date();
@@ -25,7 +33,10 @@ export function computeWorkloadScores(salesWeek = []) {
   const maxPed = Math.max(1, ...salesWeek.map((d) => Number(d.pedidos || 0)));
 
   const raw = salesWeek.map((d) => {
-    const picoCount = String(d.horasPico || "").split(",").map((s) => s.trim()).filter(Boolean).length;
+    const picoCount = String(d.horasPico || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean).length;
     const score =
       (Number(d.importe || 0) / maxImp) * 0.45 +
       (Number(d.unidades || 0) / maxUni) * 0.2 +
@@ -82,9 +93,28 @@ export function findBestTemplateForManualDraft(manualDays = {}, catalog = []) {
         score += Math.max(0, 25 - Math.abs(dStart - tStart) / 15);
       }
     }
-    if (score > bestScore) { bestScore = score; best = tpl; }
+    if (score > bestScore) {
+      bestScore = score;
+      best = tpl;
+    }
   }
   return best;
+}
+
+// Compatibilidad estable hacia atrás para llamadas heredadas por ID o borrador
+export function findSimilarTemplate(desiredId = "", desiredDays = {}, catalog = []) {
+  if (!catalog.length) return null;
+  if (desiredDays && Object.values(desiredDays).some((v) => String(v || "").trim() !== "")) {
+    return findBestTemplateForManualDraft(desiredDays, catalog);
+  }
+  const exact = catalog.find((t) => t.id === desiredId);
+  if (exact) return exact;
+  const needle = String(desiredId || "").trim().toLowerCase();
+  if (needle) {
+    const partial = catalog.find((t) => String(t.id || "").toLowerCase().includes(needle));
+    if (partial) return partial;
+  }
+  return catalog[0];
 }
 
 function indexarIncidencias(incidencias, weekDays) {
@@ -92,7 +122,11 @@ function indexarIncidencias(incidencias, weekDays) {
   const porStaff = new Map();
   for (const inc of activas) {
     if (!porStaff.has(inc.staffId)) {
-      porStaff.set(inc.staffId, { incapacidadDias: new Set(), vacacionesDias: new Set(), solicitudDescanso: new Set() });
+      porStaff.set(inc.staffId, {
+        incapacidadDias: new Set(),
+        vacacionesDias: new Set(),
+        solicitudDescanso: new Set()
+      });
     }
     const bucket = porStaff.get(inc.staffId);
     for (const wd of weekDays) {
@@ -106,7 +140,16 @@ function indexarIncidencias(incidencias, weekDays) {
   return porStaff;
 }
 
-function buildSingleCombination({ staffList, incMap, catalog, salesWeek, workloadByDay, days, draftAssignments, mode }) {
+function buildSingleCombination({
+  staffList,
+  incMap,
+  catalog,
+  salesWeek,
+  workloadByDay,
+  days,
+  draftAssignments,
+  mode
+}) {
   const salesByDay = Object.fromEntries(salesWeek.map((d) => [d.dia, d]));
   const usedIds = new Set();
   const asignaciones = [];
@@ -115,13 +158,19 @@ function buildSingleCombination({ staffList, incMap, catalog, salesWeek, workloa
 
   for (const emp of staffList) {
     if (emp.activo === false) continue;
-    const inc = incMap.get(emp.id) || { incapacidadDias: new Set(), vacacionesDias: new Set(), solicitudDescanso: new Set() };
-    const manualDraft = draftAssignments?.[emp.id] || null;
-    const hasManualEntries = manualDraft && Object.values(manualDraft).some((v) => String(v || "").trim() !== "");
+    const inc = incMap.get(emp.id) || {
+      incapacidadDias: new Set(),
+      vacacionesDias: new Set(),
+      solicitudDescanso: new Set()
+    };
+    const rawDraft = draftAssignments?.[emp.id] || null;
+    const manualDays = rawDraft?.dias && typeof rawDraft.dias === "object" ? rawDraft.dias : rawDraft;
+    const hasManualEntries =
+      manualDays && Object.values(manualDays).some((v) => String(v || "").trim() !== "");
 
     let elegido = null;
     if (hasManualEntries) {
-      elegido = findBestTemplateForManualDraft(manualDraft, catalog);
+      elegido = findBestTemplateForManualDraft(manualDays, catalog);
       warnings.push(`${emp.nombre}: borrador manual emparejado con ID "${elegido?.id || "SIN_ID"}".`);
     } else {
       const ranked = [...catalog].sort((a, b) => {
@@ -154,7 +203,7 @@ function buildSingleCombination({ staffList, incMap, catalog, salesWeek, workloa
 
     const diasEvaluados = {};
     for (const wd of days) {
-      const manualVal = hasManualEntries ? String(manualDraft[wd.key] || "").trim() : "";
+      const manualVal = hasManualEntries ? String(manualDays[wd.key] || "").trim() : "";
       const rawShift = manualVal || elegido?.dias?.[wd.key] || "OFF";
       const esOff = normalizeShiftText(rawShift) === "OFF";
 
@@ -185,7 +234,14 @@ function buildSingleCombination({ staffList, incMap, catalog, salesWeek, workloa
   return { asignaciones, coberturaPorDia, warnings };
 }
 
-export function generateScheduleVariants({ staffList = [], incidencias = [], templates46h = [], salesWeek = [], weekDays = [], draftAssignments = {} }) {
+export function generateScheduleVariants({
+  staffList = [],
+  incidencias = [],
+  templates46h = [],
+  salesWeek = [],
+  weekDays = [],
+  draftAssignments = {}
+}) {
   const days = weekDays.length ? weekDays : buildWeekDays("2026-12-30");
   const catalog = templates46h.length ? templates46h : buildDefaultTemplates46h();
   const incMap = indexarIncidencias(incidencias, days);
@@ -201,7 +257,16 @@ export function generateScheduleVariants({ staffList = [], incidencias = [], tem
     key: m.key,
     label: m.label,
     weekDays: days,
-    ...buildSingleCombination({ staffList, incMap, catalog, salesWeek, workloadByDay, days, draftAssignments, mode: m.key })
+    ...buildSingleCombination({
+      staffList,
+      incMap,
+      catalog,
+      salesWeek,
+      workloadByDay,
+      days,
+      draftAssignments,
+      mode: m.key
+    })
   }));
 
   return { variants, activeIndex: 0, workloadByDay, ...variants[0] };
