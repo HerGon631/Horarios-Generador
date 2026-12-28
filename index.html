@@ -11,7 +11,10 @@
 </head>
 <body>
   <section id="login-view" class="login-card">
-    <h1 style="color:var(--primary);">Pelican <span style="color:var(--accent);">Horarios</span></h1>
+    <div class="brand-row">
+      <img src="./icons/icon-512.png" alt="Logo Pelican Horarios" class="brand-logo" />
+      <h1 style="color:var(--primary);margin:0;">Pelican <span style="color:var(--accent);">Horarios</span></h1>
+    </div>
     <p>Creador de Horarios</p>
 
     <form id="login-form">
@@ -40,7 +43,10 @@
 
   <div id="app-shell" class="hidden">
     <header class="topbar">
-      <span id="brand-title">Pelican Horarios</span>
+      <div class="brand-row">
+        <img src="./icons/icon-512.png" alt="Logo Pelican Horarios" class="brand-logo" />
+        <span id="brand-title">Pelican Horarios</span>
+      </div>
       <span id="area-label" class="muted"></span>
       <button id="btn-logout" type="button">Salir</button>
     </header>
@@ -61,7 +67,6 @@
       registerUser,
       fetchAreasForAuth,
       isAreaAuthorized,
-      getAuthorizedAreas,
       logoutUser
     } from "./js/auth.js";
 
@@ -70,13 +75,6 @@
         .register("./sw.js", { updateViaCache: "none" })
         .then((reg) => reg.update())
         .catch(() => {});
-
-      navigator.serviceWorker.addEventListener("message", (event) => {
-        if (event.data?.type === "SW_UPDATED" && !sessionStorage.getItem("sw_reloaded")) {
-          sessionStorage.setItem("sw_reloaded", "1");
-          window.location.reload();
-        }
-      });
     }
 
     const loginView = document.getElementById("login-view");
@@ -200,7 +198,6 @@
 
     document.getElementById("btn-logout").addEventListener("click", () => {
       sessionStorage.removeItem(LOGIN_AREA_KEY);
-      sessionStorage.removeItem("sw_reloaded");
       logoutUser();
     });
 
@@ -215,7 +212,7 @@
 
       const requestedArea = sessionStorage.getItem(LOGIN_AREA_KEY) || session.areaId;
       if (!isAreaAuthorized(session, requestedArea)) {
-        errEl.textContent = "Tu usuario no tiene autorizado el departamento seleccionado.";
+        errEl.textContent = "Tu usuario solo tiene autorizado su departamento asignado.";
         sessionStorage.removeItem(LOGIN_AREA_KEY);
         await logoutUser();
         return;
@@ -232,11 +229,8 @@
       const state = uiMod.appState;
       state.session = session;
 
-      const allowedIds = getAuthorizedAreas(session).map((x) => String(x).toLowerCase());
-      const matchedArea = areasCatalog.find(
-        (d) => d.id === requestedArea || allowedIds.includes(String(d.id).toLowerCase())
-      );
-      const activeArea = matchedArea?.id || requestedArea;
+      const activeArea = session.role === "admin" ? requestedArea : session.areaId;
+      const matchedArea = areasCatalog.find((d) => d.id === activeArea);
       const activeNombre = matchedArea?.nombre || session.areaNombre || activeArea;
 
       areaLabel.textContent = `${activeNombre} (${session.role || "pelicano"})`;
