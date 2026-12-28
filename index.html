@@ -64,10 +64,10 @@
       getAuthorizedAreas,
       logoutUser
     } from "./js/auth.js";
-    import { subscribeAreaData } from "./js/firestore-sync.js";
-    import { appState, initUI, renderView } from "./js/ui.js";
 
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js");
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    }
 
     const loginView = document.getElementById("login-view");
     const appShell = document.getElementById("app-shell");
@@ -82,26 +82,10 @@
 
     const LOGIN_AREA_KEY = "pelican_login_area";
     let areasCatalog = [];
+    let uiMod = null;
+    let syncMod = null;
     let uiInitialized = false;
     let stopSync = null;
-
-    const loadAuthAreas = async () => {
-      try {
-        areasCatalog = await fetchAreasForAuth();
-        if (!areasCatalog.length) {
-          errEl.textContent = "No hay departamentos activos en Firestore (colección areas).";
-          return;
-        }
-        const opts = areasCatalog
-          .map((a) => `<option value="${a.id}" data-nombre="${a.nombre}">${a.nombre}</option>`)
-          .join("");
-        loginArea.innerHTML = `<option value="">Selecciona departamento</option>${opts}`;
-        regArea.innerHTML = `<option value="">Selecciona departamento</option>${opts}`;
-      } catch (err) {
-        errEl.textContent = `Error cargando departamentos: ${err.message}`;
-      }
-    };
-    loadAuthAreas();
 
     document.getElementById("btn-show-register").addEventListener("click", () => {
       errEl.textContent = "";
@@ -115,6 +99,24 @@
       loginForm.classList.remove("hidden");
     });
 
+    const loadAuthAreas = async () => {
+      try {
+        areasCatalog = await fetchAreasForAuth();
+        if (!areasCatalog.length) {
+          errEl.textContent = "No hay departamentos activos en Firestore (colección area).";
+          return;
+        }
+        const opts = areasCatalog
+          .map((a) => `<option value="${a.id}" data-nombre="${a.nombre}">${a.nombre}</option>`)
+          .join("");
+        loginArea.innerHTML = `<option value="">Selecciona departamento</option>${opts}`;
+        regArea.innerHTML = `<option value="">Selecciona departamento</option>${opts}`;
+      } catch (err) {
+        errEl.textContent = `Error cargando departamentos: ${err.code || err.message}`;
+      }
+    };
+    loadAuthAreas();
+
     loginForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       errEl.textContent = "";
@@ -126,9 +128,9 @@
       sessionStorage.setItem(LOGIN_AREA_KEY, chosenArea);
       try {
         await loginUser(loginForm["login-email"].value.trim(), loginForm["login-password"].value);
-      } catch {
+      } catch (err) {
         sessionStorage.removeItem(LOGIN_AREA_KEY);
-        errEl.textContent = "Credenciales inválidas o usuario sin acceso.";
+        errEl.textContent = `Error al entrar: ${err.code || err.message}`;
       }
     });
 
@@ -155,11 +157,11 @@
         }
       } catch (err) {
         sessionStorage.removeItem(LOGIN_AREA_KEY);
-        errEl.textContent = `No se pudo crear la cuenta: ${err.message}`;
+        errEl.textContent = `No se pudo crear la cuenta: ${err.code || err.message}`;
       }
     });
 
-    const applyRoleNav = (role) => {
+    const applyRoleNav = (role, state) => {
       const isPelicano = role === "pelicano";
       const allowedViews = isPelicano
         ? new Set(["personal", "horarios"])
@@ -167,22 +169,22 @@
       navButtons.forEach((btn) => {
         btn.classList.toggle("hidden", !allowedViews.has(btn.dataset.view));
       });
-      if (!allowedViews.has(appState.activeView)) {
-        appState.activeView = isPelicano ? "horarios" : "ventas";
+      if (!allowedViews.has(state.activeView)) {
+        state.activeView = isPelicano ? "horarios" : "ventas";
       }
-      navButtons.forEach((b) => b.classList.toggle("active", b.dataset.view === appState.activeView));
+      navButtons.forEach((b) => b.classList.toggle("active", b.dataset.view === state.activeView));
     };
 
-    const startSync = (areaId) => {
+    const startSync = (areaId, state) => {
       if (stopSync) stopSync();
-      appState.areaId = areaId;
-      stopSync = subscribeAreaData({
+      state.areaId = areaId;
+      stopSync = syncMod.subscribeAreaData({
         areaId,
-        onStaff: (list) => { appState.staffList = list; if (appState.activeView === "personal") renderView(container); },
-        onTemplates: (list) => { appState.templates46h = list; if (appState.activeView === "reglas") renderView(container); },
-        onRules: (list) => { appState.reglasList = list; if (appState.activeView === "reglas") renderView(container); },
-        onSchedules: (list) => { appState.historialHorarios = list; if (appState.activeView === "horarios") renderView(container); },
-        onIncidencias: (list) => { appState.incidencias = list; if (appState.activeView === "personal") renderView(container); }
+        onStaff: (list) => { state.staffList = list; if (state.activeView === "personal") uiMod.renderView(container); },
+        onTemplates: (list) => { state.templates46h = list; if (state.activeView === "reglas") uiMod.renderView(container); },
+        onRules: (list) => { state.reglasList = list; if (state.activeView === "reglas") uiMod.renderView(container); },
+        onSchedules: (list) => { state.historialHorarios = list; if (state.activeView === "horarios") uiMod.renderView(container); },
+        onIncidencias: (list) => { state.incidencias = list; if (state.activeView === "personal") uiMod.renderView(container); }
       });
     };
 
@@ -193,7 +195,7 @@
 
     watchSession(async (session) => {
       if (!session) {
-        appState.session = null;
+        if (uiMod?.appState) uiMod.appState.session = null;
         loginView.classList.remove("hidden");
         appShell.classList.add("hidden");
         if (stopSync) { stopSync(); stopSync = null; }
@@ -208,7 +210,17 @@
         return;
       }
 
-      appState.session = session;
+      try {
+        if (!syncMod) syncMod = await import("./js/firestore-sync.js");
+        if (!uiMod) uiMod = await import("./js/ui.js");
+      } catch (err) {
+        errEl.textContent = `Error cargando módulos de la app: ${err.message}`;
+        return;
+      }
+
+      const state = uiMod.appState;
+      state.session = session;
+
       const allowedIds = getAuthorizedAreas(session).map((x) => String(x).toLowerCase());
       const matchedArea = areasCatalog.find(
         (d) => d.id === requestedArea || allowedIds.includes(String(d.id).toLowerCase())
@@ -217,15 +229,19 @@
       const activeNombre = matchedArea?.nombre || session.areaNombre || activeArea;
 
       areaLabel.textContent = `${activeNombre} (${session.role || "pelicano"})`;
-      appState.meta.departamento = activeNombre;
+      state.meta.departamento = activeNombre;
 
-      applyRoleNav(session.role);
+      applyRoleNav(session.role, state);
       loginView.classList.add("hidden");
       appShell.classList.remove("hidden");
 
-      startSync(activeArea);
-      if (!uiInitialized) { initUI(container, navButtons); uiInitialized = true; }
-      else renderView(container);
+      startSync(activeArea, state);
+      if (!uiInitialized) {
+        uiMod.initUI(container, navButtons);
+        uiInitialized = true;
+      } else {
+        uiMod.renderView(container);
+      }
     });
   </script>
 </body>
