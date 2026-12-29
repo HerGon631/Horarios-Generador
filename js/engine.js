@@ -110,7 +110,6 @@ function indexarIncidencias(incidencias, weekDays, staffList) {
     const emp = staffMap.get(inc.staffId);
     const offKey = emp?.defaultOffDay || "";
 
-    const start = new Date(`${inc.fechaInicio}T12:00:00`);
     const end = new Date(`${inc.fechaFin || inc.fechaInicio}T12:00:00`);
     const cruzadaConOff = Boolean(offKey) && inc.tipo === "vacaciones" && weekDays.some(
       (wd) => wd.iso >= inc.fechaInicio && wd.iso <= (inc.fechaFin || inc.fechaInicio) && wd.key === offKey
@@ -130,7 +129,6 @@ function indexarIncidencias(incidencias, weekDays, staffList) {
         else if (inc.tipo === "descanso") bucket.solicitudDescanso.add(wd.key);
       }
     }
-    void start;
   }
   return porStaff;
 }
@@ -145,9 +143,8 @@ function getTemplateStartSlot(tpl, days) {
 }
 
 function buildSingleCombination({
-  staffList, incMap, catalog, salesWeek, workloadByDay, days, draftAssignments, distributionTargets, mode
+  staffList, incMap, catalog, workloadByDay, days, draftAssignments, distributionTargets, mode
 }) {
-  const salesByDay = Object.fromEntries(salesWeek.map((d) => [d.dia, d]));
   const remainingQuota = { ...(distributionTargets || {}) };
   const usedIds = new Set();
   const asignaciones = [];
@@ -190,7 +187,6 @@ function buildSingleCombination({
               if (mode === "cobertura") s += getTotalHours(shift) * 2;
             }
           }
-          void salesByDay;
           return s;
         };
         return score(b) - score(a);
@@ -257,7 +253,7 @@ export function generateScheduleVariants({
     label: m.label,
     weekDays: days,
     ...buildSingleCombination({
-      staffList, incMap, catalog, salesWeek, workloadByDay, days, draftAssignments, distributionTargets, mode: m.key
+      staffList, incMap, catalog, workloadByDay, days, draftAssignments, distributionTargets, mode: m.key
     })
   }));
 
