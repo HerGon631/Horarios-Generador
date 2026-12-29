@@ -1,5 +1,4 @@
-// sw.js — Notifica actualización y evita caché obsoleta de código
-const SW_VERSION = "pelican-horarios-2026-12-28-v9";
+const SW_VERSION = "pelicanhorarios-2026-12-28-v10";
 const STATIC_CACHE = `static-${SW_VERSION}`;
 
 self.addEventListener("install", (event) => {
