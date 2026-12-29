@@ -1,96 +1,70 @@
-import { parseCSVText } from "./csv-mapper.js";
-
-export const MEAL_HOURS = 1;
+const DIAS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
 
 export function normalizeShiftText(raw = "") {
-  const s = String(raw || "").toUpperCase().replace(/\s+/g, "").replace(/::+/g, ":").replace(/-+$/, "");
-  if (!s || s === "OFF" || s === "DESCANSO") return "OFF";
-  const m = s.match(/^(\d{1,2}):?(\d{2})-(\d{1,2}):?(\d{2})$/);
-  if (!m) return s;
-  return `${m[1].padStart(2, "0")}:${m[2]}-${m[3].padStart(2, "0")}:${m[4]}`;
+  const s = String(raw || "").trim().toUpperCase();
+  if (!s || s === "OFF" || s === "DESCANSO" || s === "DESC") return "OFF";
+  return s.replace(/\s+/g, "");
 }
 
-export function shouldApplyTrafficLight(descripcion = "") {
-  const d = String(descripcion).toUpperCase().replace(/[_\s]+/g, " ").trim();
-  const hasDiurno = d.includes("DIURN");
-  const hasMixto = d.includes("MIXT");
-  const hasNocturno = d.includes("NOCTURN");
-  return hasDiurno || (hasDiurno && hasMixto) || (hasDiurno && hasNocturno);
-}
-
-export function getTotalHours(shiftStr) {
+export function getTotalHours(shiftStr = "") {
   const norm = normalizeShiftText(shiftStr);
   if (norm === "OFF") return 0;
-  const m = norm.match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
+  const m = norm.match(/^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/);
   if (!m) return 0;
   const start = Number(m[1]) * 60 + Number(m[2]);
   let end = Number(m[3]) * 60 + Number(m[4]);
-  if (end <= start) end += 24 * 60;
-  return (end - start) / 60;
+  if (end <= start) end += 1440;
+  return Number(((end - start) / 60).toFixed(2));
 }
 
-export function evaluateShiftDuration(shiftStr, descripcion = "", mealHours = MEAL_HOURS) {
+export function evaluateShiftDuration(shiftStr = "", descripcion = "") {
   const norm = normalizeShiftText(shiftStr);
-  if (norm === "OFF") return { text: "OFF", totalHours: 0, effectiveHours: 0, flag: "off" };
-  const totalHours = getTotalHours(norm);
-  const effectiveHours = totalHours - mealHours;
-  if (!shouldApplyTrafficLight(descripcion)) {
-    return { text: norm, totalHours: Number(totalHours.toFixed(2)), effectiveHours: Number(effectiveHours.toFixed(2)), flag: "neutral" };
-  }
-  let flag = "ok";
-  if (effectiveHours > 8) flag = "over";
-  else if (effectiveHours < 8) flag = "under";
-  return { text: norm, totalHours: Number(totalHours.toFixed(2)), effectiveHours: Number(effectiveHours.toFixed(2)), flag };
-}
+  if (norm === "OFF") return { text: "OFF", flag: "off" };
+  const hours = getTotalHours(norm);
+  const txt = `${norm} ${descripcion}`.toUpperCase().replace(/[_\s]+/g, "-");
+  const esDiurnaOMixta =
+    txt.includes("DIURNA") || txt.includes("DIURNA-MIXTA") || txt.includes("MIXTA-DIURNA");
 
-export function parseTemplatesCSV(csvText) {
-  const { headers, rows } = parseCSVText(csvText);
-  if (!headers.length || !rows.length) return [];
-  const normHeaders = headers.map((h) => h.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase());
-  const findCol = (keys) => {
-    const idx = normHeaders.findIndex((h) => keys.some((k) => h.includes(k)));
-    return idx >= 0 ? headers[idx] : null;
-  };
-  const cId = findCol(["ID", "HORARIO", "CLAVE"]);
-  const cDesc = findCol(["DESC", "JORNADA", "TIPO"]);
-  const dayCols = {
-    MIERCOLES: findCol(["MIER", "MIE"]),
-    JUEVES: findCol(["JUE"]),
-    VIERNES: findCol(["VIE"]),
-    SABADO: findCol(["SAB"]),
-    DOMINGO: findCol(["DOM"]),
-    LUNES: findCol(["LUN"]),
-    MARTES: findCol(["MAR"])
-  };
-  if (!cId) return [];
-
-  let lastDesc = "JORNADA_DIURNA";
-  const out = [];
-  for (const r of rows) {
-    const rawId = String(r[cId] || "").trim();
-    const desc = cDesc ? String(r[cDesc] || "").trim() : "";
-    if (desc) lastDesc = desc;
-    const dias = {};
-    let hasAnyShift = false;
-    for (const [k, colName] of Object.entries(dayCols)) {
-      const val = colName ? normalizeShiftText(r[colName] || "") : "";
-      dias[k] = val || "OFF";
-      if (val && val !== "OFF") hasAnyShift = true;
-    }
-    if (!rawId || !hasAnyShift) continue;
-    for (const id of rawId.split(/\n+/).map((x) => x.trim()).filter(Boolean)) {
-      out.push({ id: id.replace(/\s+/g, "_"), descripcion: lastDesc, dias });
-    }
-  }
-  return out;
+  if (!esDiurnaOMixta || hours === 0) return { text: norm, flag: "ok" };
+  if (hours < 9) return { text: norm, flag: "under" };
+  if (hours > 9) return { text: norm, flag: "over" };
+  return { text: norm, flag: "ok" };
 }
 
 export function buildDefaultTemplates46h() {
   return [
     {
-      id: "GEN_MJOSDLM_1308",
-      descripcion: "JORNADA_DIURNA",
-      dias: { MIERCOLES: "06:00-15:00", JUEVES: "06:00-14:00", VIERNES: "OFF", SABADO: "06:00-14:00", DOMINGO: "06:00-15:00", LUNES: "06:00-15:00", MARTES: "06:00-15:00" }
+      id: "ID-01",
+      descripcion: "Diurna Base",
+      dias: { MIERCOLES: "07:00-16:00", JUEVES: "07:00-16:00", VIERNES: "07:00-16:00", SABADO: "07:00-16:00", DOMINGO: "07:00-16:00", LUNES: "07:00-16:00", MARTES: "OFF" }
+    },
+    {
+      id: "ID-02",
+      descripcion: "Diurna-Mixta Tarde",
+      dias: { MIERCOLES: "13:30-22:30", JUEVES: "13:30-22:30", VIERNES: "13:30-22:30", SABADO: "OFF", DOMINGO: "13:30-22:30", LUNES: "13:30-22:30", MARTES: "13:30-22:30" }
     }
   ];
+}
+
+export function parseTemplatesCSV(csvText = "") {
+  const lines = csvText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) return [];
+  const sep = lines[0].includes(";") ? ";" : ",";
+  const headers = lines[0].split(sep).map((h) => h.replace(/^"|"$/g, "").trim().toUpperCase());
+  const idxId = headers.findIndex((h) => h === "ID" || h.includes("ID"));
+  const idxDesc = headers.findIndex((h) => h.includes("DESC"));
+
+  return lines.slice(1).map((line) => {
+    const cols = line.split(sep).map((c) => c.replace(/^"|"$/g, "").trim());
+    const dias = {};
+    for (const d of DIAS) {
+      const pos = headers.findIndex((h) => h.startsWith(d.slice(0, 3)));
+      dias[d] = pos >= 0 && cols[pos] ? cols[pos] : "OFF";
+    }
+    return {
+      id: cols[idxId >= 0 ? idxId : 0] || "ID-SIN",
+      descripcion: idxDesc >= 0 ? cols[idxDesc] || "" : "",
+      dias
+    };
+  }).filter((t) => t.id);
 }
