@@ -1,24 +1,41 @@
-import { collection, addDoc, doc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-import { db } from "./firebase-config.js";
+import { createIncidenciaDoc, updateIncidencia } from "./firestore-sync.js";
 
-export function filtrarIncidenciasActivas(incidencias = []) {
-  return incidencias.filter((i) => i.estado === "autorizada" || i.estado === "validada");
-}
-
-export function crearSolicitudIncidencia({ staffId, areaId, tipo, fechaInicio, fechaFin, detalle = "", creadoPorUid = "anon" }) {
-  const estado = tipo === "incapacidad" ? "pendiente_validacion" : "pendiente";
-  return addDoc(collection(db, "incidencias"), {
-    staffId, areaId, tipo, fechaInicio, fechaFin: fechaFin || fechaInicio, detalle, estado, creadoPorUid, createdAt: serverTimestamp()
+export async function crearSolicitudIncidencia({
+  staffId,
+  areaId,
+  tipo,
+  fechaInicio,
+  fechaFin,
+  detalle = "",
+  creadoPorUid = ""
+}) {
+  const estadoInicial = tipo === "incapacidad" ? "pendiente_validacion" : "pendiente";
+  return createIncidenciaDoc({
+    staffId,
+    areaId,
+    tipo,
+    fechaInicio,
+    fechaFin: fechaFin || fechaInicio,
+    detalle,
+    estado: estadoInicial,
+    creadoPorUid
   });
 }
 
-export function resolverIncidencia({ incidenciaId, tipo, nuevoEstado, session }) {
-  const patch = {
+export async function resolverIncidencia({ incidenciaId, tipo, nuevoEstado, session }) {
+  const role = session?.role;
+  if (role !== "gestor" && role !== "admin") {
+    throw new Error("Solo gestor o admin pueden autorizar o validar incidencias.");
+  }
+  if (tipo === "incapacidad" && nuevoEstado !== "validada") {
+    throw new Error("Las incapacidades solo pueden marcarse como validadas.");
+  }
+  await updateIncidencia(incidenciaId, {
     estado: nuevoEstado,
-    resueltoPorUid: session?.uid || "",
-    resueltoPorRol: session?.role || "",
-    resueltoEn: serverTimestamp()
-  };
-  if (tipo === "incapacidad" && nuevoEstado === "validada") patch.validadaPorRH = true;
-  return setDoc(doc(db, "incidencias", incidenciaId), patch, { merge: true });
+    resueltoPorUid: session.uid || ""
+  });
+}
+
+export function filtrarIncidenciasActivas(incidencias = []) {
+  return incidencias.filter((i) => i.estado === "autorizada" || i.estado === "validada");
 }
