@@ -3,12 +3,12 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-aut
 import { getFirestore } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const firebaseConfig = {
-  apiKey: "TU_API_KEY",
+  apiKey:  "AIzaSyAjGEkDPurAG7hizSuAUUhF4RYluhIbZIA",
   authDomain: "horarios-generador.firebaseapp.com",
   projectId: "horarios-generador",
   storageBucket: "horarios-generador.firebasestorage.app",
-  messagingSenderId: "TU_SENDER_ID",
-  appId: "TU_APP_ID"
+  messagingSenderId: "660846689018",
+  appId: "1:660846689018:web:654f64087f567961d2a743"
 };
 
 export const app = initializeApp(firebaseConfig);
