@@ -1,4 +1,4 @@
-const SW_VERSION = "pelicanhorarios-2026-12-28-v11";
+const SW_VERSION = "pelicanhorarios-2026-12-28-v12";
 const STATIC_CACHE = `static-${SW_VERSION}`;
 
 self.addEventListener("install", (event) => {
