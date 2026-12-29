@@ -260,7 +260,7 @@
         if (!syncMod) syncMod = await import("./js/firestore-sync.js");
         if (!uiMod) uiMod = await import("./js/ui.js");
       } catch (err) {
-        errEl.textContent = `Error cargando módulos de la app: ${err.message}`;
+        errEl.textContent = `Error cargando módulos de la app: ${err.code || err.message}`;
         return;
       }
 
