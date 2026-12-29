@@ -1,6 +1,6 @@
 {
-  "name": "Pelican Horarios - Creador de Horarios",
-  "short_name": "Pelican Horarios",
+  "name": "PelicanHorarios - Creador de Horarios",
+  "short_name": "PelicanHorarios",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
