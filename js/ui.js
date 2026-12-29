@@ -1,10 +1,11 @@
 import { parseCSVText, buildTargetWeekSales } from "./csv-mapper.js";
 import { crearSolicitudIncidencia, resolverIncidencia } from "./incidencias.js";
 import {
-  generateScheduleVariants,
+  generateScheduleProposal,
   findBestTemplateForManualDraft,
   computeWorkloadScores,
   extractStartSlots,
+  ETIQUETA_ORDER,
   buildWeekDays
 } from "./engine.js";
 import { buildDefaultTemplates46h, parseTemplatesCSV, getTotalHours } from "./templates-46h.js";
@@ -12,8 +13,6 @@ import { buildScheduleDocumentHTML, openSchedulePrintOrPDF, groupByEtiqueta } fr
 import {
   saveStaffMember,
   deleteStaffMember,
-  saveRule,
-  deleteRule,
   saveTemplate,
   deleteTemplate,
   updateIncidencia,
@@ -91,7 +90,8 @@ export const appState = {
   reglasList: [],
   historialHorarios: [],
   draftAssignments: {},
-  distributionTargets: {},
+  distributionRules: {},
+  generationSeed: 0,
   tplFilter: "",
   showTemplatesTable: true,
   editingTplIdx: null,
@@ -444,20 +444,69 @@ function renderReglas(container) {
     </section>
 
     <section class="card">
-      <h2>Distribución de empleados por inicio de turno</h2>
-      <div class="slots-grid">
-        ${slots.map((slot) => `
-          <div class="slot-box">
-            <strong>${slot}</strong>
-            <input type="number" min="0" step="1" data-slot="${slot}" value="${appState.distributionTargets?.[slot] ?? 0}" />
-          </div>`).join("")}
+      <h2>Distribución de empleados por horario</h2>
+      <p class="muted">Indica cuántas personas requieres por inicio de turno y selecciona con botones qué etiquetas deben cubrirlo.</p>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>Horario (inicio)</th><th>Personas requeridas</th><th>Etiquetas</th></tr>
+          </thead>
+          <tbody>
+            ${slots.map((slot) => {
+              const cfg = appState.distributionRules?.[slot] || { cantidad: 0, etiquetas: [] };
+              const activeTags = Array.isArray(cfg.etiquetas) ? cfg.etiquetas : [];
+              const tagBtns = ETIQUETA_ORDER.map((tag) => {
+                const on = activeTags.includes(tag);
+                return `<button type="button" data-dist-slot="${slot}" data-tag="${tag}" class="${on ? "btn-primary" : ""}" style="padding:3px 7px;font-size:0.78rem;">${tag}</button>`;
+              }).join("");
+              return `
+                <tr>
+                  <td><strong>${slot}</strong></td>
+                  <td><input type="number" min="0" step="1" data-dist-qty="${slot}" value="${cfg.cantidad || 0}" style="width:80px;" /></td>
+                  <td><div style="display:flex;flex-wrap:wrap;gap:4px;">${tagBtns}</div></td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
       </div>
       <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         <button id="btn-save-dist" class="btn-primary" type="button">Aplicar distribución</button>
-        <button id="btn-clear-dist" type="button">Limpiar cupos</button>
+        <button id="btn-clear-dist" type="button">Limpiar distribución</button>
         <span id="dist-msg" class="muted"></span>
       </div>
     </section>`;
+
+  const syncDistInputsToState = () => {
+    container.querySelectorAll("input[data-dist-qty]").forEach((inp) => {
+      const slot = inp.dataset.distQty;
+      const qty = Number(inp.value) || 0;
+      const prev = appState.distributionRules[slot] || { cantidad: 0, etiquetas: [] };
+      appState.distributionRules[slot] = { ...prev, cantidad: qty };
+    });
+  };
+
+  container.querySelectorAll("button[data-dist-slot]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      syncDistInputsToState();
+      const slot = btn.dataset.distSlot;
+      const tag = btn.dataset.tag;
+      const prev = appState.distributionRules[slot] || { cantidad: 0, etiquetas: [] };
+      const tags = new Set(prev.etiquetas || []);
+      if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
+      appState.distributionRules[slot] = { ...prev, etiquetas: Array.from(tags) };
+      renderReglas(container);
+    });
+  });
+
+  container.querySelector("#btn-save-dist").addEventListener("click", () => {
+    syncDistInputsToState();
+    container.querySelector("#dist-msg").textContent = "Distribución aplicada para la generación.";
+  });
+
+  container.querySelector("#btn-clear-dist").addEventListener("click", () => {
+    appState.distributionRules = {};
+    renderReglas(container);
+  });
 
   container.querySelector("#tpl-search").addEventListener("input", (e) => { appState.tplFilter = e.target.value; renderReglas(container); });
   container.querySelector("#btn-toggle-tpl").addEventListener("click", () => { appState.showTemplatesTable = !isOpen; renderReglas(container); });
@@ -487,13 +536,6 @@ function renderReglas(container) {
   container.querySelectorAll("button[data-del-tpl]").forEach((btn) => btn.addEventListener("click", async () => {
     if (confirm("¿Eliminar este ID?")) await deleteTemplate(btn.dataset.delTpl);
   }));
-  container.querySelector("#btn-save-dist").addEventListener("click", () => {
-    const next = {};
-    container.querySelectorAll("input[data-slot]").forEach((inp) => { const v = Number(inp.value) || 0; if (v > 0) next[inp.dataset.slot] = v; });
-    appState.distributionTargets = next;
-    container.querySelector("#dist-msg").textContent = "Distribución guardada.";
-  });
-  container.querySelector("#btn-clear-dist").addEventListener("click", () => { appState.distributionTargets = {}; renderReglas(container); });
 }
 
 function renderHorarios(container) {
@@ -501,6 +543,7 @@ function renderHorarios(container) {
   const days = appState.ultimoResultado.weekDays?.length ? appState.ultimoResultado.weekDays : appState.weekDays;
   const catalog = appState.templates46h.length ? appState.templates46h : buildDefaultTemplates46h();
   const grupos = groupByEtiqueta(appState.ultimoResultado.asignaciones);
+  const staffMap = Object.fromEntries(appState.staffList.map((s) => [s.id, s.nombre]));
 
   const bloques = Array.from(grupos.entries()).map(([etiqueta, items]) => `
     <h3>${etiqueta} (${items.length})</h3>
@@ -515,6 +558,23 @@ function renderHorarios(container) {
       </tbody>
     </table></div>`).join("");
 
+  const draftEntries = Object.entries(appState.draftAssignments || {});
+  const draftTable = draftEntries.length ? `
+    <div class="table-wrap" style="margin-top:12px;">
+      <table class="data-table">
+        <thead><tr><th>Colaborador</th>${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}<th>ID cercano</th><th>Acción</th></tr></thead>
+        <tbody>${draftEntries.map(([staffId, mDays]) => {
+          const match = findBestTemplateForManualDraft(mDays, catalog);
+          return `<tr>
+            <td><strong>${staffMap[staffId] || staffId}</strong></td>
+            ${BASE_DIAS.map((d) => `<td>${mDays[d] || "-"}</td>`).join("")}
+            <td><strong>${match?.id || "SIN_ID"}</strong></td>
+            <td><button type="button" data-rm-draft="${staffId}">Quitar</button></td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table>
+    </div>` : "";
+
   container.innerHTML = `
     <section class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -527,18 +587,18 @@ function renderHorarios(container) {
         </div>
       </div>
       <div id="sched-msg" class="muted" style="margin-top:6px;"></div>
-      ${appState.variants.length && !isPelicano ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0;">${appState.variants.map((v, idx) => `<button data-var-idx="${idx}" class="${idx === appState.activeVariantIndex ? "btn-primary" : ""}">${v.label}</button>`).join("")}</div>` : ""}
       ${bloques || `<p class="muted">Pulsa "Generar horario".</p>`}
     </section>
     ${isPelicano ? "" : `
       <section class="card">
-        <h3>Borrador manual en blanco</h3>
+        <h3>Borrador manual (acumulativo + ID cercano)</h3>
         <div class="grid-2" style="margin-bottom:10px;">
           <label>Colaborador: <select id="draft-staff">${appState.staffList.map((s) => `<option value="${s.id}">${s.numEmpleado ? s.numEmpleado + " - " : ""}${s.nombre}</option>`).join("")}</select></label>
         </div>
         <div class="table-wrap"><table class="data-table"><thead><tr>${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}</tr></thead><tbody><tr>${BASE_DIAS.map((d) => `<td><input id="draft-day-${d}" placeholder="06:00-15:00 o OFF" style="width:105px;" /></td>`).join("")}</tr></tbody></table></div>
-        <div style="margin-top:10px;display:flex;gap:8px;"><button id="btn-save-draft" type="button">Guardar borrador</button><button id="btn-clear-draft" type="button">Limpiar</button></div>
+        <div style="margin-top:10px;display:flex;gap:8px;"><button id="btn-save-draft" type="button">Agregar / Actualizar borrador</button><button id="btn-clear-draft" type="button">Limpiar todos</button></div>
         <p id="draft-msg" class="muted"></p>
+        ${draftTable}
       </section>`}
     <section class="card">
       <h3>Historial (${appState.historialHorarios.length})</h3>
@@ -552,40 +612,52 @@ function renderHorarios(container) {
     appState.meta.rangoFechas = `${appState.weekDays[0].iso} al ${appState.weekDays[6].iso}`;
     renderHorarios(container);
   });
+
   container.querySelector("#btn-generar")?.addEventListener("click", () => {
-    const res = generateScheduleVariants({
-      staffList: appState.staffList, incidencias: appState.incidencias, templates46h: appState.templates46h,
-      salesWeek: appState.salesWeek, weekDays: appState.weekDays, draftAssignments: appState.draftAssignments,
-      distributionTargets: appState.distributionTargets
+    appState.generationSeed += 1;
+    appState.ultimoResultado = generateScheduleProposal({
+      staffList: appState.staffList,
+      incidencias: appState.incidencias,
+      templates46h: appState.templates46h,
+      salesWeek: appState.salesWeek,
+      weekDays: appState.weekDays,
+      draftAssignments: appState.draftAssignments,
+      distributionRules: appState.distributionRules,
+      seed: appState.generationSeed
     });
-    appState.variants = res.variants; appState.activeVariantIndex = 0; appState.ultimoResultado = res.variants[0];
     renderHorarios(container);
   });
-  container.querySelectorAll("button[data-var-idx]").forEach((btn) => btn.addEventListener("click", () => {
-    appState.activeVariantIndex = Number(btn.dataset.varIdx);
-    appState.ultimoResultado = appState.variants[appState.activeVariantIndex];
-    renderHorarios(container);
-  }));
+
   container.querySelector("#btn-save-draft")?.addEventListener("click", () => {
     const staffId = container.querySelector("#draft-staff").value;
     const manualDays = {};
     for (const d of BASE_DIAS) { const v = container.querySelector(`#draft-day-${d}`).value.trim(); if (v) manualDays[d] = v; }
     if (!Object.keys(manualDays).length) return;
     appState.draftAssignments[staffId] = manualDays;
-    const match = findBestTemplateForManualDraft(manualDays, catalog);
-    container.querySelector("#draft-msg").textContent = `ID sugerido: ${match?.id || "SIN_ID"}`;
+    renderHorarios(container);
   });
+
+  container.querySelectorAll("button[data-rm-draft]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      delete appState.draftAssignments[btn.dataset.rmDraft];
+      renderHorarios(container);
+    });
+  });
+
   container.querySelector("#btn-clear-draft")?.addEventListener("click", () => { appState.draftAssignments = {}; renderHorarios(container); });
+
   container.querySelector("#btn-guardar-sched")?.addEventListener("click", async () => {
     await saveGeneratedSchedule({ semanaId: appState.meta.numSemana || appState.weekStartIso, areaId: appState.areaId, meta: appState.meta, ...appState.ultimoResultado });
     container.querySelector("#sched-msg").textContent = "Guardado en Firebase.";
   });
+
   container.querySelectorAll("button[data-load-sched]").forEach((btn) => btn.addEventListener("click", () => {
     const h = appState.historialHorarios.find((x) => x.id === btn.dataset.loadSched);
     if (!h) return;
     appState.ultimoResultado = { asignaciones: h.asignaciones || [], coberturaPorDia: h.coberturaPorDia || {}, warnings: [], weekDays: h.weekDays || appState.weekDays };
     renderHorarios(container);
   }));
+
   container.querySelectorAll("button[data-del-sched]").forEach((btn) => btn.addEventListener("click", async () => {
     if (confirm("¿Eliminar este horario?")) await deleteSavedSchedule(btn.dataset.delSched);
   }));
