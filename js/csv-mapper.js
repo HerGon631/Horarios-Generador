@@ -1,95 +1,44 @@
-const DAY_ORDER = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
+const DIAS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
 
-export function normalizeDay(raw = "") {
-  const d = String(raw).normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toUpperCase();
-  if (d.startsWith("MIE")) return "MIERCOLES";
-  if (d.startsWith("JUE")) return "JUEVES";
-  if (d.startsWith("VIE")) return "VIERNES";
-  if (d.startsWith("SAB")) return "SABADO";
-  if (d.startsWith("DOM")) return "DOMINGO";
-  if (d.startsWith("LUN")) return "LUNES";
-  if (d.startsWith("MAR")) return "MARTES";
-  return d;
+function normalizeDay(raw = "") {
+  const s = String(raw).trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (s.startsWith("MIE")) return "MIERCOLES";
+  if (s.startsWith("JUE")) return "JUEVES";
+  if (s.startsWith("VIE")) return "VIERNES";
+  if (s.startsWith("SAB")) return "SABADO";
+  if (s.startsWith("DOM")) return "DOMINGO";
+  if (s.startsWith("LUN")) return "LUNES";
+  if (s.startsWith("MAR")) return "MARTES";
+  return "";
 }
 
-export function parseNumber(raw) {
-  if (typeof raw === "number") return raw;
-  const n = Number(String(raw || "0").replace(/[$,\s%]/g, ""));
+function toNum(v) {
+  const n = Number(String(v || "0").replace(/[^0-9.-]/g, ""));
   return Number.isFinite(n) ? n : 0;
 }
 
-export function splitCSVLine(line, delim) {
-  const out = [];
-  let cur = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
-      else inQuotes = !inQuotes;
-    } else if (ch === delim && !inQuotes) {
-      out.push(cur.trim());
-      cur = "";
-    } else {
-      cur += ch;
-    }
-  }
-  out.push(cur.trim());
-  return out;
-}
-
-export function parseCSVText(rawText) {
-  const text = String(rawText || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+export function parseCSVText(text = "") {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (!lines.length) return { headers: [], rows: [] };
-  const sample = lines[0];
-  const delim = sample.includes("\t") ? "\t" : sample.includes(";") ? ";" : ",";
-  const headers = splitCSVLine(lines[0], delim);
+  const sep = lines[0].includes(";") ? ";" : ",";
+  const headers = lines[0].split(sep).map((h) => h.replace(/^"|"$/g, "").trim());
   const rows = lines.slice(1).map((line) => {
-    const vals = splitCSVLine(line, delim);
-    const obj = {};
-    headers.forEach((h, i) => { obj[h] = vals[i] ?? ""; });
-    return obj;
+    const cols = line.split(sep).map((c) => c.replace(/^"|"$/g, "").trim());
+    return Object.fromEntries(headers.map((h, i) => [h, cols[i] ?? ""]));
   });
   return { headers, rows };
 }
 
-export function buildTargetWeekSales(rows, mapping) {
-  const byDay = new Map(
-    DAY_ORDER.map((dia) => [dia, { dia, importe: 0, unidades: 0, pedidos: 0, ticketSum: 0, ticketCount: 0 }])
-  );
-  let ignoredRows = 0;
-  for (const row of rows) {
-    const dayKey = normalizeDay(row[mapping.dia]);
-    if (!byDay.has(dayKey)) { ignoredRows++; continue; }
-    const d = byDay.get(dayKey);
-    d.importe += parseNumber(row[mapping.importe]);
-    if (mapping.unidades) d.unidades += parseNumber(row[mapping.unidades]);
-    if (mapping.pedidos) d.pedidos += parseNumber(row[mapping.pedidos]);
-    if (mapping.ticketPromedio) {
-      const tp = parseNumber(row[mapping.ticketPromedio]);
-      if (tp > 0) { d.ticketSum += tp; d.ticketCount += 1; }
-    }
+export function buildTargetWeekSales(rows = [], mapping = {}) {
+  const map = new Map(DIAS.map((d) => [d, { dia: d, importe: 0, unidades: 0, pedidos: 0, ticketPromedio: 0 }]));
+  for (const r of rows) {
+    const key = normalizeDay(r[mapping.dia]);
+    if (!key) continue;
+    const item = map.get(key);
+    item.importe += toNum(r[mapping.importe]);
+    if (mapping.unidades) item.unidades += toNum(r[mapping.unidades]);
+    if (mapping.pedidos) item.pedidos += toNum(r[mapping.pedidos]);
+    if (mapping.ticketPromedio) item.ticketPromedio = toNum(r[mapping.ticketPromedio]);
   }
-  const totalImporte = Array.from(byDay.values()).reduce((acc, d) => acc + d.importe, 0);
-  const dias = DAY_ORDER.map((dia) => {
-    const d = byDay.get(dia);
-    let ticketPromedio = 0;
-    let pedidos = d.pedidos;
-    if (mapping.ticketPromedio && d.ticketCount > 0) {
-      ticketPromedio = d.ticketSum / d.ticketCount;
-      if (!mapping.pedidos && ticketPromedio > 0) pedidos = Math.round(d.importe / ticketPromedio);
-    } else if (d.pedidos > 0) {
-      ticketPromedio = d.importe / d.pedidos;
-    }
-    return {
-      dia,
-      importe: Number(d.importe.toFixed(2)),
-      unidades: mapping.unidades ? d.unidades : 0,
-      pedidos: pedidos || 0,
-      ticketPromedio: Number(ticketPromedio.toFixed(2)),
-      pesoVenta: totalImporte > 0 ? Number(((d.importe / totalImporte) * 100).toFixed(1)) : 0
-    };
-  });
-  return { dias, totalImporte: Number(totalImporte.toFixed(2)), ignoredRows };
+  return { dias: Array.from(map.values()) };
 }
