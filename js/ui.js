@@ -463,7 +463,7 @@ function renderReglas(container) {
 
     <section class="card">
       <h2>Distribución de empleados por horario</h2>
-      <p class="muted">Jerarquía fija: <strong>Administrativo &gt; Auxiliar &gt; Apoyo &gt; Capacitación</strong>. Si seleccionas etiquetas sin cantidad, igual se respetan.</p>
+      <p class="muted">Jerarquía fija: <strong>Administrativo &gt; Auxiliar &gt; Apoyo &gt; Capacitación</strong>. Margen fijo de +1 por día para relevos/cruces. Si seleccionas etiquetas sin cantidad, igual se respetan.</p>
       <div class="table-wrap">
         <table class="data-table">
           <thead><tr><th>Horario (inicio)</th><th>Personas requeridas</th><th>Etiquetas</th></tr></thead>
@@ -612,9 +612,10 @@ function renderHorarios(container) {
             <label style="flex-direction:row;align-items:center;gap:6px;">1er día: <input id="week-start" type="date" value="${appState.weekStartIso}" /></label>
             <button id="btn-generar" class="btn-primary" type="button">Generar horario</button>
             <button id="btn-guardar-sched" type="button">Guardar en Firebase</button>`}
+          <button id="btn-ver-cobertura" type="button">Cobertura y avisos (${warnings.length})</button>
         </div>
       </div>
-      <div id="sched-msg" class="muted" style="margin-top:6px;">${warnings.join(" · ")}</div>
+      <div id="sched-msg" class="muted" style="margin-top:6px;"></div>
       ${bloques || `<p class="muted">Pulsa "Generar horario".</p>`}
     </section>
     ${isPelicano ? "" : `
@@ -640,7 +641,23 @@ function renderHorarios(container) {
       <h3>Historial (${appState.historialHorarios.length})</h3>
       <div class="table-wrap"><table class="data-table"><thead><tr><th>Semana</th><th>Rango</th><th>Acciones</th></tr></thead><tbody>${appState.historialHorarios.map((h) => `
         <tr><td>${h.semanaId}</td><td>${h.meta?.rangoFechas || "-"}</td><td><button data-load-sched="${h.id}">Cargar</button>${isPelicano ? "" : `<button data-del-sched="${h.id}">Eliminar</button>`}</td></tr>`).join("")}</tbody></table></div>
-    </section>`;
+    </section>
+    <div id="coverage-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <h3 style="margin:0;">Detalle de cobertura y avisos</h3>
+          <button id="btn-cerrar-cobertura" type="button">Cerrar</button>
+        </div>
+        ${warnings.length
+          ? `<ul class="modal-list">${warnings.map((w) => `<li>${w}</li>`).join("")}</ul>`
+          : `<p class="muted" style="margin-top:10px;">Sin avisos ni faltantes en esta propuesta.</p>`}
+      </div>
+    </div>`;
+
+  const modal = container.querySelector("#coverage-modal");
+  container.querySelector("#btn-ver-cobertura")?.addEventListener("click", () => modal?.classList.remove("hidden"));
+  container.querySelector("#btn-cerrar-cobertura")?.addEventListener("click", () => modal?.classList.add("hidden"));
+  modal?.addEventListener("click", (e) => { if (e.target === modal) modal.classList.add("hidden"); });
 
   container.querySelector("#week-start")?.addEventListener("change", (e) => {
     appState.weekStartIso = e.target.value;
