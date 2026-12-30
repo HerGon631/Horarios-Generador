@@ -1,7 +1,8 @@
 import { evaluateShiftDuration, buildDefaultTemplates46h, getTotalHours, normalizeShiftText } from "./templates-46h.js";
 import { filtrarIncidenciasActivas } from "./incidencias.js";
 
-export const ETIQUETA_ORDER = ["Administrativo", "Auxiliar", "Capacitación", "Apoyo"];
+export const ETIQUETA_ORDER = ["Administrativo", "Auxiliar", "Apoyo", "Capacitación"];
+const ETIQUETA_RANK = Object.fromEntries(ETIQUETA_ORDER.map((t, i) => [t, ETIQUETA_ORDER.length - i]));
 const DAY_KEYS_BY_JS = ["DOMINGO", "LUNES", "MARTES", "MIERCOLES", "JUEVES", "VIERNES", "SABADO"];
 const DAY_SHORT_BY_KEY = {
   DOMINGO: "Dom", LUNES: "Lun", MARTES: "Mar", MIERCOLES: "Mié",
@@ -97,12 +98,7 @@ function coversPeakRanges(tpl, days, salesByDay) {
     const sStart = toMinutes(m[1]);
     let sEnd = toMinutes(m[2]);
     if (sEnd <= sStart) sEnd += 1440;
-
-    const picos = String(salesByDay[wd.key]?.horasPico || "")
-      .split(",")
-      .map((x) => x.trim())
-      .filter(Boolean);
-
+    const picos = String(salesByDay[wd.key]?.horasPico || "").split(",").map((x) => x.trim()).filter(Boolean);
     for (const lap of picos) {
       const [a, b] = lap.split("-");
       const pStart = toMinutes(`${a}:00`);
@@ -157,6 +153,11 @@ function indexarIncidencias(incidencias, weekDays, staffList) {
   return porStaff;
 }
 
+function highestSelectedTagRank(etiquetas = []) {
+  if (!Array.isArray(etiquetas) || !etiquetas.length) return 0;
+  return Math.max(...etiquetas.map((t) => ETIQUETA_RANK[t] || 0));
+}
+
 export function generateScheduleProposal({
   staffList = [],
   incidencias = [],
@@ -165,6 +166,7 @@ export function generateScheduleProposal({
   weekDays = [],
   draftAssignments = {},
   distributionRules = {},
+  yellowMaxConfig = { maxPerDay: 0, tolerance: 1 },
   seed = 0
 }) {
   const days = weekDays.length ? weekDays : buildWeekDays("2027-01-06");
@@ -173,9 +175,15 @@ export function generateScheduleProposal({
   const workloadByDay = computeWorkloadScores(salesWeek);
   const incMap = indexarIncidencias(incidencias, days, staffList);
 
+  const maxYellow = Math.max(0, Number(yellowMaxConfig?.maxPerDay ?? 0));
+  const tolerance = Math.max(0, Number(yellowMaxConfig?.tolerance ?? 1));
+  const hardCapYellow = maxYellow + tolerance;
+  const yellowCountByDay = Object.fromEntries(days.map((d) => [d.key, 0]));
+  const yellowDaysUsed = new Set();
+
   const remainingQuota = {};
   for (const [slot, cfg] of Object.entries(distributionRules || {})) {
-    const qty = Number(cfg?.cantidad ?? cfg ?? 0);
+    const qty = Number(cfg?.cantidad ?? 0);
     if (qty > 0) remainingQuota[slot] = qty;
   }
 
@@ -184,9 +192,15 @@ export function generateScheduleProposal({
   const coberturaPorDia = Object.fromEntries(days.map((d) => [d.key, 0]));
   const warnings = [];
 
+  // Orden jerárquico fijo + rotación por seed dentro de la misma jerarquía
   const activeStaff = staffList.filter((e) => e.activo !== false);
-  const rotatedStaff = activeStaff.length
-    ? activeStaff.map((_, idx) => activeStaff[(idx + seed) % activeStaff.length])
+  const orderedStaff = [...activeStaff].sort((a, b) => {
+    const diff = (ETIQUETA_RANK[b.etiqueta] || 0) - (ETIQUETA_RANK[a.etiqueta] || 0);
+    if (diff !== 0) return diff;
+    return 0;
+  });
+  const rotatedStaff = orderedStaff.length
+    ? orderedStaff.map((_, idx) => orderedStaff[(idx + seed) % orderedStaff.length])
     : [];
 
   for (const emp of rotatedStaff) {
@@ -203,20 +217,31 @@ export function generateScheduleProposal({
 
     let elegido = null;
     if (hasManual) {
+      // Nunca plasma el texto crudo del borrador: resuelve el ID similar más cercano
       elegido = findBestTemplateForManualDraft(manualDays, catalog);
-      warnings.push(`${emp.nombre}: borrador -> ID cercano ${elegido?.id || "SIN_ID"}.`);
+      warnings.push(`${emp.nombre}: borrador resuelto a ID ${elegido?.id || "SIN_ID"}.`);
     } else {
       const ranked = [...catalog].sort((a, b) => {
         const score = (tpl, idx) => {
           let s = 0;
           const slot = getTemplateStartSlot(tpl, days);
           const rule = distributionRules?.[slot];
+          const allowedTags = Array.isArray(rule?.etiquetas) ? rule.etiquetas : [];
+          const ruleRank = highestSelectedTagRank(allowedTags);
+          const empRank = ETIQUETA_RANK[emp.etiqueta] || 0;
+
           if (slot && (remainingQuota[slot] || 0) > 0) {
             s += 320;
-            const allowedTags = Array.isArray(rule?.etiquetas) ? rule.etiquetas : [];
-            if (!allowedTags.length || allowedTags.includes(emp.etiqueta)) s += 160;
-            else s -= 120;
+            if (!allowedTags.length || allowedTags.includes(emp.etiqueta)) {
+              s += 180 + empRank * 25;
+            } else {
+              s -= 140;
+            }
+          } else if (allowedTags.length && allowedTags.includes(emp.etiqueta)) {
+            // Respetar etiquetas seleccionadas aunque cantidad sea 0
+            s += 120 + ruleRank * 15;
           }
+
           s += coversPeakRanges(tpl, days, salesByDay) * 45;
           if (usedIds.has(tpl.id)) s -= 180;
           s += ((idx * 17 + seed * 31) % 29);
@@ -230,6 +255,10 @@ export function generateScheduleProposal({
               s -= carga * 1.5;
             } else {
               s += carga * 0.6 + getTotalHours(shift);
+              const ev = evaluateShiftDuration(shift, tpl.descripcion || "");
+              if (ev.flag === "under" && maxYellow > 0 && yellowCountByDay[wd.key] >= hardCapYellow) {
+                s -= 260;
+              }
             }
           }
           return s;
@@ -245,8 +274,7 @@ export function generateScheduleProposal({
 
     const diasEvaluados = {};
     for (const wd of days) {
-      const manualVal = hasManual ? String(manualDays[wd.key] || "").trim() : "";
-      const rawShift = manualVal || elegido?.dias?.[wd.key] || "OFF";
+      const rawShift = elegido?.dias?.[wd.key] || "OFF";
       const esOff = normalizeShiftText(rawShift) === "OFF";
 
       if (inc.incapacidadDias.has(wd.key)) { diasEvaluados[wd.key] = { text: "INC", flag: "neutral" }; continue; }
@@ -254,6 +282,10 @@ export function generateScheduleProposal({
       const ev = evaluateShiftDuration(rawShift, elegido?.descripcion || "");
       diasEvaluados[wd.key] = { ...ev, colorOverride: elegido?.colorOverride || "" };
       if (ev.text !== "OFF") coberturaPorDia[wd.key]++;
+      if (ev.flag === "under") {
+        yellowCountByDay[wd.key] += 1;
+        yellowDaysUsed.add(wd.label);
+      }
     }
 
     asignaciones.push({
@@ -265,6 +297,14 @@ export function generateScheduleProposal({
       idHorario: elegido?.id || catalog[0]?.id || "SIN_ID",
       dias: diasEvaluados
     });
+  }
+
+  if (maxYellow > 0) {
+    const overDays = days.filter((d) => yellowCountByDay[d.key] > maxYellow).map((d) => `${d.label} (${yellowCountByDay[d.key]})`);
+    warnings.push(
+      `Límite <9h: máx ${maxYellow}/día (tolerancia +${tolerance}). Días con <9h: ${Array.from(yellowDaysUsed).join(", ") || "ninguno"}.` +
+      (overDays.length ? ` Excedidos por coincidencia: ${overDays.join(", ")}.` : "")
+    );
   }
 
   return { asignaciones, coberturaPorDia, warnings, weekDays: days, workloadByDay };
