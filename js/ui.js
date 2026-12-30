@@ -17,7 +17,8 @@ import {
   deleteTemplate,
   updateIncidencia,
   saveGeneratedSchedule,
-  deleteSavedSchedule
+  deleteSavedSchedule,
+  saveUserPreferences
 } from "./firestore-sync.js";
 
 const BASE_DIAS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
@@ -77,6 +78,12 @@ function getTemplateSemaphoreClass(tpl) {
   return "";
 }
 
+async function persistPrefs(patch) {
+  const uid = appState.session?.uid;
+  if (!uid) return;
+  await saveUserPreferences(uid, appState.areaId, patch);
+}
+
 export const appState = {
   activeView: "ventas",
   areaId: "la-comer-en-tu-casa",
@@ -90,7 +97,9 @@ export const appState = {
   reglasList: [],
   historialHorarios: [],
   draftAssignments: {},
+  editingDraftStaffId: "",
   distributionRules: {},
+  yellowMaxConfig: { maxPerDay: 0, tolerance: 1 },
   generationSeed: 0,
   tplFilter: "",
   showTemplatesTable: true,
@@ -270,7 +279,7 @@ function renderPersonal(container) {
         <label>N° Empleado: <input id="st-num" required /></label>
         <label>Nombre completo: <input id="st-nombre" required /></label>
         <label>Puesto: <input id="st-puesto" /></label>
-        <label>Etiqueta: <select id="st-etiqueta"><option>Administrativo</option><option>Auxiliar</option><option>Capacitación</option><option>Apoyo</option></select></label>
+        <label>Etiqueta: <select id="st-etiqueta"><option>Administrativo</option><option>Auxiliar</option><option>Apoyo</option><option>Capacitación</option></select></label>
         <label>Descanso predeterminado (OFF): <select id="st-off"><option value="">-- Automático --</option>${BASE_DIAS.map((d) => `<option value="${d}">${d}</option>`).join("")}</select></label>
         <button class="btn-primary" type="submit">Guardar colaborador</button>
       </form>
@@ -395,6 +404,7 @@ function renderReglas(container) {
   const filtered = filterText ? catalog.filter((t) => `${t.id} ${t.descripcion || ""}`.toLowerCase().includes(filterText)) : catalog;
   const isOpen = appState.showTemplatesTable !== false;
   const unlockedIdx = appState.editingTplIdx;
+  const yellowMax = Number(appState.yellowMaxConfig?.maxPerDay ?? 0);
 
   container.innerHTML = `
     <section class="card">
@@ -444,13 +454,19 @@ function renderReglas(container) {
     </section>
 
     <section class="card">
+      <h2>Límite diario de horarios &lt;9h (amarillo)</h2>
+      <p class="muted">Máximo diario aplicable a cada día de la semana (margen fijo de +1 por coincidencias cercanas). Al generar se reportan los días usados.</p>
+      <div class="grid-2" style="max-width:420px;">
+        <label>Máximo por día: <input id="yellow-max-input" type="number" min="0" step="1" value="${yellowMax}" /></label>
+      </div>
+    </section>
+
+    <section class="card">
       <h2>Distribución de empleados por horario</h2>
-      <p class="muted">Indica cuántas personas requieres por inicio de turno y selecciona con botones qué etiquetas deben cubrirlo.</p>
+      <p class="muted">Jerarquía fija: <strong>Administrativo &gt; Auxiliar &gt; Apoyo &gt; Capacitación</strong>. Si seleccionas etiquetas sin cantidad, igual se respetan.</p>
       <div class="table-wrap">
         <table class="data-table">
-          <thead>
-            <tr><th>Horario (inicio)</th><th>Personas requeridas</th><th>Etiquetas</th></tr>
-          </thead>
+          <thead><tr><th>Horario (inicio)</th><th>Personas requeridas</th><th>Etiquetas</th></tr></thead>
           <tbody>
             ${slots.map((slot) => {
               const cfg = appState.distributionRules?.[slot] || { cantidad: 0, etiquetas: [] };
@@ -470,7 +486,7 @@ function renderReglas(container) {
         </table>
       </div>
       <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <button id="btn-save-dist" class="btn-primary" type="button">Aplicar distribución</button>
+        <button id="btn-save-dist" class="btn-primary" type="button">Guardar reglas en Firebase</button>
         <button id="btn-clear-dist" type="button">Limpiar distribución</button>
         <span id="dist-msg" class="muted"></span>
       </div>
@@ -483,10 +499,12 @@ function renderReglas(container) {
       const prev = appState.distributionRules[slot] || { cantidad: 0, etiquetas: [] };
       appState.distributionRules[slot] = { ...prev, cantidad: qty };
     });
+    const maxVal = Math.max(0, Number(container.querySelector("#yellow-max-input")?.value) || 0);
+    appState.yellowMaxConfig = { maxPerDay: maxVal, tolerance: 1 };
   };
 
   container.querySelectorAll("button[data-dist-slot]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       syncDistInputsToState();
       const slot = btn.dataset.distSlot;
       const tag = btn.dataset.tag;
@@ -494,17 +512,21 @@ function renderReglas(container) {
       const tags = new Set(prev.etiquetas || []);
       if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
       appState.distributionRules[slot] = { ...prev, etiquetas: Array.from(tags) };
+      await persistPrefs({ distributionRules: appState.distributionRules, yellowMaxConfig: appState.yellowMaxConfig });
       renderReglas(container);
     });
   });
 
-  container.querySelector("#btn-save-dist").addEventListener("click", () => {
+  container.querySelector("#btn-save-dist").addEventListener("click", async () => {
     syncDistInputsToState();
-    container.querySelector("#dist-msg").textContent = "Distribución aplicada para la generación.";
+    await persistPrefs({ distributionRules: appState.distributionRules, yellowMaxConfig: appState.yellowMaxConfig });
+    container.querySelector("#dist-msg").textContent = "Reglas guardadas en Firebase.";
   });
 
-  container.querySelector("#btn-clear-dist").addEventListener("click", () => {
+  container.querySelector("#btn-clear-dist").addEventListener("click", async () => {
     appState.distributionRules = {};
+    appState.yellowMaxConfig = { maxPerDay: 0, tolerance: 1 };
+    await persistPrefs({ distributionRules: {}, yellowMaxConfig: appState.yellowMaxConfig });
     renderReglas(container);
   });
 
@@ -544,6 +566,7 @@ function renderHorarios(container) {
   const catalog = appState.templates46h.length ? appState.templates46h : buildDefaultTemplates46h();
   const grupos = groupByEtiqueta(appState.ultimoResultado.asignaciones);
   const staffMap = Object.fromEntries(appState.staffList.map((s) => [s.id, s.nombre]));
+  const warnings = appState.ultimoResultado.warnings || [];
 
   const bloques = Array.from(grupos.entries()).map(([etiqueta, items]) => `
     <h3>${etiqueta} (${items.length})</h3>
@@ -562,18 +585,23 @@ function renderHorarios(container) {
   const draftTable = draftEntries.length ? `
     <div class="table-wrap" style="margin-top:12px;">
       <table class="data-table">
-        <thead><tr><th>Colaborador</th>${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}<th>ID cercano</th><th>Acción</th></tr></thead>
+        <thead><tr><th>Colaborador</th>${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}<th>ID similar</th><th>Acción</th></tr></thead>
         <tbody>${draftEntries.map(([staffId, mDays]) => {
           const match = findBestTemplateForManualDraft(mDays, catalog);
           return `<tr>
             <td><strong>${staffMap[staffId] || staffId}</strong></td>
             ${BASE_DIAS.map((d) => `<td>${mDays[d] || "-"}</td>`).join("")}
             <td><strong>${match?.id || "SIN_ID"}</strong></td>
-            <td><button type="button" data-rm-draft="${staffId}">Quitar</button></td>
+            <td style="white-space:nowrap;">
+              <button type="button" data-edit-draft="${staffId}">Editar</button>
+              <button type="button" data-rm-draft="${staffId}">Eliminar</button>
+            </td>
           </tr>`;
         }).join("")}</tbody>
       </table>
     </div>` : "";
+
+  const activeDraft = appState.editingDraftStaffId ? appState.draftAssignments[appState.editingDraftStaffId] || {} : {};
 
   container.innerHTML = `
     <section class="card">
@@ -586,17 +614,25 @@ function renderHorarios(container) {
             <button id="btn-guardar-sched" type="button">Guardar en Firebase</button>`}
         </div>
       </div>
-      <div id="sched-msg" class="muted" style="margin-top:6px;"></div>
+      <div id="sched-msg" class="muted" style="margin-top:6px;">${warnings.join(" · ")}</div>
       ${bloques || `<p class="muted">Pulsa "Generar horario".</p>`}
     </section>
     ${isPelicano ? "" : `
       <section class="card">
-        <h3>Borrador manual (acumulativo + ID cercano)</h3>
+        <h3>Borrador manual (edición por formulario + ID similar)</h3>
         <div class="grid-2" style="margin-bottom:10px;">
-          <label>Colaborador: <select id="draft-staff">${appState.staffList.map((s) => `<option value="${s.id}">${s.numEmpleado ? s.numEmpleado + " - " : ""}${s.nombre}</option>`).join("")}</select></label>
+          <label>Colaborador:
+            <select id="draft-staff">
+              ${appState.staffList.map((s) => `<option value="${s.id}" ${s.id === appState.editingDraftStaffId ? "selected" : ""}>${s.numEmpleado ? s.numEmpleado + " - " : ""}${s.nombre}</option>`).join("")}
+            </select>
+          </label>
         </div>
-        <div class="table-wrap"><table class="data-table"><thead><tr>${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}</tr></thead><tbody><tr>${BASE_DIAS.map((d) => `<td><input id="draft-day-${d}" placeholder="06:00-15:00 o OFF" style="width:105px;" /></td>`).join("")}</tr></tbody></table></div>
-        <div style="margin-top:10px;display:flex;gap:8px;"><button id="btn-save-draft" type="button">Agregar / Actualizar borrador</button><button id="btn-clear-draft" type="button">Limpiar todos</button></div>
+        <div class="table-wrap"><table class="data-table"><thead><tr>${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}</tr></thead><tbody><tr>${BASE_DIAS.map((d) => `<td><input id="draft-day-${d}" value="${activeDraft[d] || ""}" placeholder="06:00-15:00 o OFF" style="width:105px;" /></td>`).join("")}</tr></tbody></table></div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btn-save-draft" class="btn-primary" type="button">Guardar borrador</button>
+          <button id="btn-cancel-draft" type="button">Limpiar formulario</button>
+          <button id="btn-clear-draft" type="button">Borrar todos en Firebase</button>
+        </div>
         <p id="draft-msg" class="muted"></p>
         ${draftTable}
       </section>`}
@@ -623,28 +659,55 @@ function renderHorarios(container) {
       weekDays: appState.weekDays,
       draftAssignments: appState.draftAssignments,
       distributionRules: appState.distributionRules,
+      yellowMaxConfig: appState.yellowMaxConfig,
       seed: appState.generationSeed
     });
     renderHorarios(container);
   });
 
-  container.querySelector("#btn-save-draft")?.addEventListener("click", () => {
+  container.querySelector("#btn-save-draft")?.addEventListener("click", async () => {
     const staffId = container.querySelector("#draft-staff").value;
     const manualDays = {};
-    for (const d of BASE_DIAS) { const v = container.querySelector(`#draft-day-${d}`).value.trim(); if (v) manualDays[d] = v; }
+    for (const d of BASE_DIAS) {
+      const v = container.querySelector(`#draft-day-${d}`).value.trim();
+      if (v) manualDays[d] = v;
+    }
     if (!Object.keys(manualDays).length) return;
     appState.draftAssignments[staffId] = manualDays;
+    appState.editingDraftStaffId = "";
+    await persistPrefs({ draftAssignments: appState.draftAssignments });
     renderHorarios(container);
   });
 
-  container.querySelectorAll("button[data-rm-draft]").forEach((btn) => {
+  container.querySelector("#btn-cancel-draft")?.addEventListener("click", () => {
+    appState.editingDraftStaffId = "";
+    renderHorarios(container);
+  });
+
+  container.querySelectorAll("button[data-edit-draft]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      delete appState.draftAssignments[btn.dataset.rmDraft];
+      appState.editingDraftStaffId = btn.dataset.editDraft;
       renderHorarios(container);
     });
   });
 
-  container.querySelector("#btn-clear-draft")?.addEventListener("click", () => { appState.draftAssignments = {}; renderHorarios(container); });
+  container.querySelectorAll("button[data-rm-draft]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!confirm("¿Eliminar este borrador de Firebase?")) return;
+      delete appState.draftAssignments[btn.dataset.rmDraft];
+      if (appState.editingDraftStaffId === btn.dataset.rmDraft) appState.editingDraftStaffId = "";
+      await persistPrefs({ draftAssignments: appState.draftAssignments });
+      renderHorarios(container);
+    });
+  });
+
+  container.querySelector("#btn-clear-draft")?.addEventListener("click", async () => {
+    if (!confirm("¿Borrar todos los borradores guardados en Firebase?")) return;
+    appState.draftAssignments = {};
+    appState.editingDraftStaffId = "";
+    await persistPrefs({ draftAssignments: {} });
+    renderHorarios(container);
+  });
 
   container.querySelector("#btn-guardar-sched")?.addEventListener("click", async () => {
     await saveGeneratedSchedule({ semanaId: appState.meta.numSemana || appState.weekStartIso, areaId: appState.areaId, meta: appState.meta, ...appState.ultimoResultado });
