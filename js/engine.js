@@ -192,7 +192,9 @@ export function generateScheduleProposal({
   const DIST_MARGIN = 1;
   const baseQuotaByDay = {};
   const countByDaySlot = {};
-  const activeSlots = Object.entries(distributionRules || {}).filter(([, cfg]) => Number(cfg?.cantidad ?? 0) > 0);
+  const activeSlots = Object.entries(distributionRules || {})
+    .filter(([, cfg]) => Number(cfg?.cantidad ?? 0) > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
 
   for (const wd of days) {
     baseQuotaByDay[wd.key] = {};
@@ -215,6 +217,7 @@ export function generateScheduleProposal({
     ? orderedStaff.map((_, idx) => orderedStaff[(idx + seed) % orderedStaff.length])
     : [];
 
+  // Fase 1: Asignación base por ID (respetando borradores manuales)
   for (const emp of rotatedStaff) {
     const inc = incMap.get(emp.id) || {
       incapacidadDias: new Set(), vacacionesDias: new Set(), solicitudDescanso: new Set(), extraOffDays: 0
@@ -257,29 +260,29 @@ export function generateScheduleProposal({
               const matchesTag = !orderedTags.length || tagIdx !== -1;
 
               if (deficit > 0) {
-                s += 140 * deficit;
-                s += matchesTag ? 50 + (orderedTags.length ? (orderedTags.length - tagIdx) * 18 : empRank * 6) : -60;
+                s += 160 * deficit;
+                s += matchesTag ? 55 + (orderedTags.length ? (orderedTags.length - tagIdx) * 20 : empRank * 6) : -70;
               } else if (curCount < baseCap + DIST_MARGIN && matchesTag) {
-                s += 35;
+                s += 25;
               } else {
-                s -= 40;
+                s -= 55;
               }
             }
           }
 
-          s += coversPeakRanges(tpl, days, salesByDay) * 35;
-          if (usedIds.has(tpl.id)) s -= 110;
-          s += ((idx * 17 + seed * 31) % 23);
+          s += coversPeakRanges(tpl, days, salesByDay) * 25;
+          if (usedIds.has(tpl.id)) s -= 90;
+          s += ((idx * 17 + seed * 31) % 19);
 
           for (const wd of days) {
             const shift = normalizeShiftText(tpl.dias?.[wd.key] || "OFF");
             const carga = Number(workloadByDay[wd.key] || 0);
             if (shift === "OFF") {
-              if (emp.defaultOffDay && wd.key === emp.defaultOffDay) s += 130;
+              if (emp.defaultOffDay && wd.key === emp.defaultOffDay) s += 140;
               if (inc.solicitudDescanso.has(wd.key)) s += 90;
               s -= carga * 1.1;
             } else {
-              s += carga * 0.5 + getTotalHours(shift);
+              s += carga * 0.4 + getTotalHours(shift);
               const ev = evaluateShiftDuration(shift, tpl.descripcion || "");
               if (ev.flag === "under" && maxYellow > 0 && yellowCountByDay[wd.key] >= hardCapYellow) {
                 s -= 220;
@@ -328,6 +331,7 @@ export function generateScheduleProposal({
     });
   }
 
+  // Fase 2: Rebalanceo por día/slot (mueve slots excedidos y cubre OFF libres para acercarse a distributionRules)
   const relayCountByStaff = new Map(asignaciones.map((a) => [a.staffId, 0]));
   for (const wd of days) {
     for (const [slot, rule] of activeSlots) {
@@ -358,15 +362,15 @@ export function generateScheduleProposal({
           const score = (x) => {
             let s = 0;
             const tagIdx = orderedTags.indexOf(x.etiqueta);
-            s += !orderedTags.length ? 60 : (tagIdx !== -1 ? 160 + (orderedTags.length - tagIdx) * 35 : -40);
-            s += (ETIQUETA_RANK[x.etiqueta] || 0) * 20;
-            if (x.dias?.[wd.key]?.text === "OFF") s += 140;
+            s += !orderedTags.length ? 60 : (tagIdx !== -1 ? 180 + (orderedTags.length - tagIdx) * 40 : -50);
+            s += (ETIQUETA_RANK[x.etiqueta] || 0) * 25;
+            if (x.dias?.[wd.key]?.text === "OFF") s += 120;
             const curSlot = getShiftStartSlot(x.dias?.[wd.key]?.text);
             const excess = curSlot
               ? Math.max(0, (countByDaySlot[wd.key]?.[curSlot] || 0) - (baseQuotaByDay[wd.key]?.[curSlot] || 0))
               : 0;
-            s += excess * 55;
-            s -= (relayCountByStaff.get(x.staffId) || 0) * 90;
+            s += excess * 90;
+            s -= (relayCountByStaff.get(x.staffId) || 0) * 25;
             return s;
           };
           return score(b) - score(a);
@@ -399,10 +403,11 @@ export function generateScheduleProposal({
         warnings.push(`Relevo ${wd.label} ${slot} (${cand.etiqueta}): ${cand.nombre} (base ${cand.idHorario}).`);
       }
 
+      const finalCount = countByDaySlot[wd.key]?.[slot] || 0;
       if (deficit > 0) {
-        warnings.push(`Sin cobertura diaria en ${wd.label} para ${slot} (faltan ${deficit}).`);
-      } else if ((countByDaySlot[wd.key][slot] || 0) > baseCap && (countByDaySlot[wd.key][slot] || 0) <= baseCap + DIST_MARGIN) {
-        warnings.push(`Margen +1 en ${wd.label} ${slot}: ${countByDaySlot[wd.key][slot]} personas (base ${baseCap}).`);
+        warnings.push(`Sin cobertura diaria en ${wd.label} para ${slot}: ${finalCount}/${baseCap} (faltan ${deficit}).`);
+      } else if (finalCount > baseCap && finalCount <= baseCap + DIST_MARGIN) {
+        warnings.push(`Margen +1 en ${wd.label} ${slot}: ${finalCount} personas (base ${baseCap}).`);
       }
     }
   }
