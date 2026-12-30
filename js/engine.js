@@ -161,11 +161,6 @@ function indexarIncidencias(incidencias, weekDays, staffList) {
   return porStaff;
 }
 
-function highestSelectedTagRank(etiquetas = []) {
-  if (!Array.isArray(etiquetas) || !etiquetas.length) return 0;
-  return Math.max(...etiquetas.map((t) => ETIQUETA_RANK[t] || 0));
-}
-
 function getOrderedAllowedTags(rule) {
   const tags = Array.isArray(rule?.etiquetas) ? rule.etiquetas : [];
   return [...tags].sort((a, b) => (ETIQUETA_RANK[b] || 0) - (ETIQUETA_RANK[a] || 0));
@@ -196,18 +191,14 @@ export function generateScheduleProposal({
 
   const DIST_MARGIN = 1;
   const baseQuotaByDay = {};
-  const remainingByDay = {};
   const countByDaySlot = {};
   const activeSlots = Object.entries(distributionRules || {}).filter(([, cfg]) => Number(cfg?.cantidad ?? 0) > 0);
 
   for (const wd of days) {
     baseQuotaByDay[wd.key] = {};
-    remainingByDay[wd.key] = {};
     countByDaySlot[wd.key] = {};
     for (const [slot, cfg] of activeSlots) {
-      const qty = Number(cfg.cantidad || 0);
-      baseQuotaByDay[wd.key][slot] = qty;
-      remainingByDay[wd.key][slot] = qty;
+      baseQuotaByDay[wd.key][slot] = Number(cfg.cantidad || 0);
       countByDaySlot[wd.key][slot] = 0;
     }
   }
@@ -224,7 +215,7 @@ export function generateScheduleProposal({
     ? orderedStaff.map((_, idx) => orderedStaff[(idx + seed) % orderedStaff.length])
     : [];
 
-  // Pasada 1: Asignación base por ID similar (borradores) o plantilla 46h con jerarquía de etiquetas
+  // Pasada 1: Asignación por ID completo optimizando déficit diario + jerarquía de etiquetas
   for (const emp of rotatedStaff) {
     const inc = incMap.get(emp.id) || {
       incapacidadDias: new Set(), vacacionesDias: new Set(), solicitudDescanso: new Set(), extraOffDays: 0
@@ -258,43 +249,41 @@ export function generateScheduleProposal({
             if (!slot) continue;
             const rule = distributionRules?.[slot];
             const orderedTags = getOrderedAllowedTags(rule);
-            const dayRem = remainingByDay[wd.key]?.[slot] || 0;
             const baseCap = baseQuotaByDay[wd.key]?.[slot] ?? 0;
             const curCount = countByDaySlot[wd.key]?.[slot] ?? 0;
 
             if (baseCap > 0) {
+              const deficit = Math.max(0, baseCap - curCount);
               const tagIdx = orderedTags.indexOf(emp.etiqueta);
               const matchesTag = !orderedTags.length || tagIdx !== -1;
-              if (dayRem > 0) {
-                s += 115;
-                if (matchesTag) s += 60 + (orderedTags.length ? (orderedTags.length - tagIdx) * 18 : empRank * 6);
-                else s -= 50;
+
+              if (deficit > 0) {
+                s += 140 * deficit;
+                s += matchesTag ? 50 + (orderedTags.length ? (orderedTags.length - tagIdx) * 18 : empRank * 6) : -60;
               } else if (curCount < baseCap + DIST_MARGIN && matchesTag) {
-                s += 25;
+                s += 35; // Margen suave +1 (ej. relevo 06:00 en miércoles)
+              } else {
+                s -= 40;
               }
-            } else if (orderedTags.includes(emp.etiqueta)) {
-              s += 20 + highestSelectedTagRank(orderedTags) * 4;
             }
           }
 
-          s += coversPeakRanges(tpl, days, salesByDay) * 45;
-          if (usedIds.has(tpl.id)) s -= 150;
-          s += ((idx * 17 + seed * 31) % 29);
+          s += coversPeakRanges(tpl, days, salesByDay) * 35;
+          if (usedIds.has(tpl.id)) s -= 110;
+          s += ((idx * 17 + seed * 31) % 23);
 
           for (const wd of days) {
             const shift = normalizeShiftText(tpl.dias?.[wd.key] || "OFF");
             const carga = Number(workloadByDay[wd.key] || 0);
             if (shift === "OFF") {
-              const slotNeeded = Object.keys(remainingByDay[wd.key] || {}).some((sl) => (remainingByDay[wd.key][sl] || 0) > 0);
-              if (slotNeeded) s -= 190;
-              if (emp.defaultOffDay && wd.key === emp.defaultOffDay) s += 110;
-              if (inc.solicitudDescanso.has(wd.key)) s += 80;
-              s -= carga * 1.5;
+              if (emp.defaultOffDay && wd.key === emp.defaultOffDay) s += 130;
+              if (inc.solicitudDescanso.has(wd.key)) s += 90;
+              s -= carga * 1.1;
             } else {
-              s += carga * 0.6 + getTotalHours(shift);
+              s += carga * 0.5 + getTotalHours(shift);
               const ev = evaluateShiftDuration(shift, tpl.descripcion || "");
               if (ev.flag === "under" && maxYellow > 0 && yellowCountByDay[wd.key] >= hardCapYellow) {
-                s -= 260;
+                s -= 220;
               }
             }
           }
@@ -314,9 +303,8 @@ export function generateScheduleProposal({
       const esOff = normalizeShiftText(rawShift) === "OFF";
 
       const slot = getShiftStartSlot(rawShift);
-      if (slot && Object.prototype.hasOwnProperty.call(remainingByDay[wd.key], slot)) {
-        remainingByDay[wd.key][slot] = Math.max(0, remainingByDay[wd.key][slot] - 1);
-        countByDaySlot[wd.key][slot] = (countByDaySlot[wd.key][slot] || 0) + 1;
+      if (slot && Object.prototype.hasOwnProperty.call(countByDaySlot[wd.key], slot)) {
+        countByDaySlot[wd.key][slot] += 1;
       }
 
       if (inc.incapacidadDias.has(wd.key)) { diasEvaluados[wd.key] = { text: "INC", flag: "neutral" }; continue; }
@@ -341,17 +329,15 @@ export function generateScheduleProposal({
     });
   }
 
-  // Pasada 2: Relevo SOLO sin romper otras franjas ya cubiertas por debajo de su cuota base
+  // Pasada 2: Relevo SOLO en huecos OFF libres (nunca rompe turnos ya asignados a un slot con demanda)
   const relayCountByStaff = new Map(asignaciones.map((a) => [a.staffId, 0]));
   for (const wd of days) {
     for (const [slot, rule] of activeSlots) {
-      let rem = remainingByDay[wd.key]?.[slot] || 0;
-      if (rem <= 0) continue;
+      const baseCap = baseQuotaByDay[wd.key]?.[slot] ?? 0;
+      let deficit = Math.max(0, baseCap - (countByDaySlot[wd.key]?.[slot] || 0));
+      if (deficit <= 0) continue;
 
       const orderedTags = getOrderedAllowedTags(rule);
-      const baseCap = baseQuotaByDay[wd.key]?.[slot] ?? 0;
-      const maxAllowedWithMargin = baseCap + DIST_MARGIN;
-
       const candidates = asignaciones
         .filter((empAsig) => {
           const inc = incMap.get(empAsig.staffId);
@@ -359,63 +345,42 @@ export function generateScheduleProposal({
           const staffObj = activeStaff.find((s) => s.id === empAsig.staffId);
           if (staffObj?.defaultOffDay === wd.key) return false;
           if (manualLockedDaysByStaff.get(empAsig.staffId)?.has(wd.key)) return false;
-
           const cur = empAsig.dias?.[wd.key];
-          if (!cur || cur.text === "OFF") return true;
-
-          const curSlot = getShiftStartSlot(cur.text);
-          if (curSlot === slot) return false;
-
-          // No robar un turno si ese slot aún necesita cobertura base en este día
-          const curBase = baseQuotaByDay[wd.key]?.[curSlot] ?? 0;
-          const curCount = countByDaySlot[wd.key]?.[curSlot] ?? 0;
-          return curBase > 0 && curCount > curBase;
+          return !cur || cur.text === "OFF";
         })
         .sort((a, b) => {
-          const score = (x) => {
-            let s = 0;
-            const tagIdx = orderedTags.indexOf(x.etiqueta);
-            if (!orderedTags.length) s += 60;
-            else if (tagIdx !== -1) s += 160 + (orderedTags.length - tagIdx) * 35;
-            else s -= 40;
-            s += (ETIQUETA_RANK[x.etiqueta] || 0) * 20;
-            if (x.dias?.[wd.key]?.text === "OFF") s += 120;
-            s -= (relayCountByStaff.get(x.staffId) || 0) * 90;
-            return s;
-          };
-          return score(b) - score(a);
+          const tagA = orderedTags.indexOf(a.etiqueta);
+          const tagB = orderedTags.indexOf(b.etiqueta);
+          const scoreA = (!orderedTags.length ? 60 : tagA !== -1 ? 160 + (orderedTags.length - tagA) * 35 : -40)
+            + (ETIQUETA_RANK[a.etiqueta] || 0) * 20 - (relayCountByStaff.get(a.staffId) || 0) * 90;
+          const scoreB = (!orderedTags.length ? 60 : tagB !== -1 ? 160 + (orderedTags.length - tagB) * 35 : -40)
+            + (ETIQUETA_RANK[b.etiqueta] || 0) * 20 - (relayCountByStaff.get(b.staffId) || 0) * 90;
+          return scoreB - scoreA;
         });
 
       for (const cand of candidates) {
-        if (rem <= 0) break;
+        if (deficit <= 0) break;
         const shiftInfo = findShiftForSlotInCatalog(catalog, wd.key, slot);
         const ev = evaluateShiftDuration(shiftInfo.shift, shiftInfo.descripcion);
         if (ev.flag === "under" && maxYellow > 0 && yellowCountByDay[wd.key] >= hardCapYellow && candidates.length > 1) {
           continue;
         }
 
-        const prev = cand.dias[wd.key];
-        const prevSlot = getShiftStartSlot(prev?.text);
-        if (prevSlot && Object.prototype.hasOwnProperty.call(countByDaySlot[wd.key], prevSlot)) {
-          countByDaySlot[wd.key][prevSlot] = Math.max(0, countByDaySlot[wd.key][prevSlot] - 1);
-        }
-        if (prev?.flag === "under") yellowCountByDay[wd.key] = Math.max(0, yellowCountByDay[wd.key] - 1);
-        if (!prev || prev.text === "OFF") coberturaPorDia[wd.key] += 1;
-
         cand.dias[wd.key] = { ...ev, colorOverride: shiftInfo.colorOverride || "", relay: true };
         countByDaySlot[wd.key][slot] = (countByDaySlot[wd.key][slot] || 0) + 1;
+        coberturaPorDia[wd.key] += 1;
         relayCountByStaff.set(cand.staffId, (relayCountByStaff.get(cand.staffId) || 0) + 1);
         if (ev.flag === "under") {
           yellowCountByDay[wd.key] += 1;
           yellowDaysUsed.add(wd.label);
         }
-        rem -= 1;
+        deficit -= 1;
         warnings.push(`Relevo ${wd.label} ${slot} (${cand.etiqueta}): ${cand.nombre} (base ${cand.idHorario}).`);
       }
 
-      remainingByDay[wd.key][slot] = rem;
-      if (rem > 0) warnings.push(`Sin cobertura diaria en ${wd.label} para ${slot} (faltan ${rem}).`);
-      else if (countByDaySlot[wd.key][slot] > baseCap && countByDaySlot[wd.key][slot] <= maxAllowedWithMargin) {
+      if (deficit > 0) {
+        warnings.push(`Sin cobertura diaria en ${wd.label} para ${slot} (faltan ${deficit}).`);
+      } else if ((countByDaySlot[wd.key][slot] || 0) > baseCap) {
         warnings.push(`Margen +1 en ${wd.label} ${slot}: ${countByDaySlot[wd.key][slot]} personas (base ${baseCap}).`);
       }
     }
