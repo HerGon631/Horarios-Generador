@@ -1,5 +1,5 @@
-const SW_VERSION = "pelicanhorarios-2026-12-28-v12";
-const STATIC_CACHE = `static-${SW_VERSION}`;
+const CACHE_PREFIX = "pelican-horarios-";
+const RUNTIME_CACHE = `${CACHE_PREFIX}runtime`;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
@@ -7,53 +7,41 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    (async () => {
-      const keys = await caches.keys();
-      await Promise.all(keys.map((key) => caches.delete(key)));
-      await self.clients.claim();
-      const clients = await self.clients.matchAll({ type: "window" });
-      for (const client of clients) {
-        client.postMessage({ type: "SW_UPDATED", version: SW_VERSION });
-      }
-    })()
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k.startsWith(CACHE_PREFIX) && k !== RUNTIME_CACHE)
+            .map((k) => caches.delete(k))
+        )
+      )
+      .then(() => self.clients.claim())
+      .then(async () => {
+        const clients = await self.clients.matchAll({ type: "window" });
+        for (const client of clients) {
+          client.postMessage({ type: "SW_UPDATED" });
+        }
+      })
   );
 });
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
-
   const url = new URL(req.url);
-  const sameOrigin = url.origin === self.location.origin;
-  const isAppAsset =
-    sameOrigin &&
-    (req.mode === "navigate" ||
-      url.pathname.endsWith(".html") ||
-      url.pathname.endsWith(".js") ||
-      url.pathname.endsWith(".css") ||
-      url.pathname.endsWith(".webmanifest"));
+  if (url.origin !== self.location.origin) return;
 
-  if (isAppAsset) {
-    event.respondWith(
-      fetch(new Request(req, { cache: "no-store" })).catch(() => caches.match(req))
-    );
-    return;
-  }
-
+  // Siempre intentar red fresca sin HTTP cache para evitar versiones atoradas
   event.respondWith(
-    (async () => {
-      try {
-        const fresh = await fetch(req);
-        if (sameOrigin && fresh.ok) {
-          const cache = await caches.open(STATIC_CACHE);
-          cache.put(req, fresh.clone());
+    fetch(new Request(req, { cache: "no-store" }))
+      .then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(RUNTIME_CACHE).then((cache) => cache.put(req, copy));
         }
-        return fresh;
-      } catch {
-        const cached = await caches.match(req);
-        if (cached) return cached;
-        throw new Error("Sin conexión y sin recurso en caché.");
-      }
-    })()
+        return res;
+      })
+      .catch(() => caches.match(req))
   );
 });
