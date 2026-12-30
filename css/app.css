@@ -18,7 +18,6 @@ body {
   font-size: 0.9rem;
 }
 
-/* Marca y encabezado */
 .brand-row {
   display: flex;
   align-items: center;
@@ -64,7 +63,6 @@ body {
   font-weight: 700;
 }
 
-/* Login y registro */
 .login-card {
   max-width: 390px;
   margin: 48px auto;
@@ -88,7 +86,6 @@ body {
   min-height: 18px;
 }
 
-/* Controles */
 input,
 select,
 button {
@@ -132,7 +129,6 @@ button:disabled {
   background: var(--primary-dark);
 }
 
-/* Layout principal */
 main {
   max-width: 1280px;
   margin: 16px auto;
@@ -160,7 +156,6 @@ label {
   font-size: 0.85rem;
 }
 
-/* Tablas y ventana interna de IDs */
 .table-wrap {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
@@ -195,7 +190,6 @@ label {
   z-index: 1;
 }
 
-/* Semáforo estricto de 9h (solo <9h amarillo y >9h rojo; resto en blanco) */
 .flag-ok,
 .flag-off,
 .flag-neutral {
@@ -226,7 +220,6 @@ label {
   text-align: center;
 }
 
-/* Distribución por inicio de turno */
 .slots-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
@@ -243,7 +236,6 @@ label {
   gap: 4px;
 }
 
-/* Ventana emergente de cobertura y avisos */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -275,7 +267,6 @@ label {
   font-size: 0.9rem;
 }
 
-/* Responsive */
 @media (max-width: 720px) {
   .topbar {
     flex-wrap: wrap;
