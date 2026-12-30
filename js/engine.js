@@ -194,7 +194,6 @@ export function generateScheduleProposal({
   const yellowCountByDay = Object.fromEntries(days.map((d) => [d.key, 0]));
   const yellowDaysUsed = new Set();
 
-  // Margen fijo de +1 por día en distribución (nunca 0 si hay cupo; permite +1 para relevos/cruces)
   const DIST_MARGIN = 1;
   const baseQuotaByDay = {};
   const remainingByDay = {};
@@ -225,7 +224,7 @@ export function generateScheduleProposal({
     ? orderedStaff.map((_, idx) => orderedStaff[(idx + seed) % orderedStaff.length])
     : [];
 
-  // Pasada 1: Asignación base respetando jerarquía de etiquetas, borradores -> ID similar, carga % y horas pico
+  // Pasada 1: Asignación base por ID similar (borradores) o plantilla 46h con jerarquía de etiquetas
   for (const emp of rotatedStaff) {
     const inc = incMap.get(emp.id) || {
       incapacidadDias: new Set(), vacacionesDias: new Set(), solicitudDescanso: new Set(), extraOffDays: 0
@@ -267,11 +266,11 @@ export function generateScheduleProposal({
               const tagIdx = orderedTags.indexOf(emp.etiqueta);
               const matchesTag = !orderedTags.length || tagIdx !== -1;
               if (dayRem > 0) {
-                s += 105;
-                if (matchesTag) s += 55 + (orderedTags.length ? (orderedTags.length - tagIdx) * 18 : empRank * 6);
-                else s -= 45;
+                s += 115;
+                if (matchesTag) s += 60 + (orderedTags.length ? (orderedTags.length - tagIdx) * 18 : empRank * 6);
+                else s -= 50;
               } else if (curCount < baseCap + DIST_MARGIN && matchesTag) {
-                s += 30;
+                s += 25;
               }
             } else if (orderedTags.includes(emp.etiqueta)) {
               s += 20 + highestSelectedTagRank(orderedTags) * 4;
@@ -342,7 +341,7 @@ export function generateScheduleProposal({
     });
   }
 
-  // Pasada 2: Cobertura compartida / relevo con margen de +1 por día
+  // Pasada 2: Relevo SOLO sin romper otras franjas ya cubiertas por debajo de su cuota base
   const relayCountByStaff = new Map(asignaciones.map((a) => [a.staffId, 0]));
   for (const wd of days) {
     for (const [slot, rule] of activeSlots) {
@@ -360,8 +359,17 @@ export function generateScheduleProposal({
           const staffObj = activeStaff.find((s) => s.id === empAsig.staffId);
           if (staffObj?.defaultOffDay === wd.key) return false;
           if (manualLockedDaysByStaff.get(empAsig.staffId)?.has(wd.key)) return false;
+
           const cur = empAsig.dias?.[wd.key];
-          return !cur || cur.text === "OFF" || getShiftStartSlot(cur.text) !== slot;
+          if (!cur || cur.text === "OFF") return true;
+
+          const curSlot = getShiftStartSlot(cur.text);
+          if (curSlot === slot) return false;
+
+          // No robar un turno si ese slot aún necesita cobertura base en este día
+          const curBase = baseQuotaByDay[wd.key]?.[curSlot] ?? 0;
+          const curCount = countByDaySlot[wd.key]?.[curSlot] ?? 0;
+          return curBase > 0 && curCount > curBase;
         })
         .sort((a, b) => {
           const score = (x) => {
@@ -371,7 +379,7 @@ export function generateScheduleProposal({
             else if (tagIdx !== -1) s += 160 + (orderedTags.length - tagIdx) * 35;
             else s -= 40;
             s += (ETIQUETA_RANK[x.etiqueta] || 0) * 20;
-            if (x.dias?.[wd.key]?.text === "OFF") s += 60;
+            if (x.dias?.[wd.key]?.text === "OFF") s += 120;
             s -= (relayCountByStaff.get(x.staffId) || 0) * 90;
             return s;
           };
@@ -402,13 +410,13 @@ export function generateScheduleProposal({
           yellowDaysUsed.add(wd.label);
         }
         rem -= 1;
-        warnings.push(`Relevo ${wd.label} ${slot} (${cand.etiqueta}): cubierto por ${cand.nombre} (base ${cand.idHorario}).`);
+        warnings.push(`Relevo ${wd.label} ${slot} (${cand.etiqueta}): ${cand.nombre} (base ${cand.idHorario}).`);
       }
 
       remainingByDay[wd.key][slot] = rem;
       if (rem > 0) warnings.push(`Sin cobertura diaria en ${wd.label} para ${slot} (faltan ${rem}).`);
       else if (countByDaySlot[wd.key][slot] > baseCap && countByDaySlot[wd.key][slot] <= maxAllowedWithMargin) {
-        warnings.push(`Margen +1 aplicado en ${wd.label} ${slot}: ${countByDaySlot[wd.key][slot]} personas (base ${baseCap}).`);
+        warnings.push(`Margen +1 en ${wd.label} ${slot}: ${countByDaySlot[wd.key][slot]} personas (base ${baseCap}).`);
       }
     }
   }
