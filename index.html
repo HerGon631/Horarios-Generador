@@ -224,7 +224,7 @@
     const startSync = (areaId, state) => {
       if (stopSync) stopSync();
       state.areaId = areaId;
-      stopSync = syncMod.subscribeAreaData({
+      const unsubArea = syncMod.subscribeAreaData({
         areaId,
         onStaff: (list) => { state.staffList = list; if (state.activeView === "personal") uiMod.renderView(container); },
         onTemplates: (list) => { state.templates46h = list; if (state.activeView === "reglas") uiMod.renderView(container); },
@@ -232,6 +232,13 @@
         onSchedules: (list) => { state.historialHorarios = list; if (state.activeView === "horarios") uiMod.renderView(container); },
         onIncidencias: (list) => { state.incidencias = list; if (state.activeView === "personal") uiMod.renderView(container); }
       });
+      const unsubPrefs = syncMod.subscribeUserPreferences(state.session?.uid, (prefs) => {
+        state.draftAssignments = prefs.draftAssignments || {};
+        state.distributionRules = prefs.distributionRules || {};
+        state.yellowMaxConfig = prefs.yellowMaxConfig || { maxPerDay: 0, tolerance: 1 };
+        if (state.activeView === "reglas" || state.activeView === "horarios") uiMod.renderView(container);
+      });
+      stopSync = () => { unsubArea(); unsubPrefs(); };
     };
 
     document.getElementById("btn-logout").addEventListener("click", () => {
