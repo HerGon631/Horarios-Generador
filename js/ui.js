@@ -696,19 +696,28 @@ function renderHorarios(container) {
   });
 
   container.querySelector("#btn-generar")?.addEventListener("click", () => {
-    appState.generationSeed += 1;
-    appState.ultimoResultado = generateScheduleProposal({
-      staffList: appState.staffList,
-      incidencias: appState.incidencias,
-      templates46h: appState.templates46h,
-      salesWeek: appState.salesWeek,
-      weekDays: appState.weekDays,
-      draftAssignments: appState.draftAssignments,
-      distributionRules: appState.distributionRules,
-      yellowMaxConfig: appState.yellowMaxConfig,
-      seed: appState.generationSeed
-    });
-    renderHorarios(container);
+    const msgEl = container.querySelector("#sched-msg");
+    if (!appState.staffList?.length) {
+      if (msgEl) msgEl.textContent = "No hay personal cargado para este departamento (revisa areaId en Firestore).";
+      return;
+    }
+    try {
+      appState.generationSeed += 1;
+      appState.ultimoResultado = generateScheduleProposal({
+        staffList: appState.staffList,
+        incidencias: appState.incidencias,
+        templates46h: appState.templates46h,
+        salesWeek: appState.salesWeek,
+        weekDays: appState.weekDays,
+        draftAssignments: appState.draftAssignments,
+        distributionRules: appState.distributionRules,
+        yellowMaxConfig: appState.yellowMaxConfig,
+        seed: appState.generationSeed
+      });
+      renderHorarios(container);
+    } catch (err) {
+      if (msgEl) msgEl.textContent = `Error al generar horario: ${err?.message || err}`;
+    }
   });
 
   container.querySelector("#btn-save-draft")?.addEventListener("click", async () => {
