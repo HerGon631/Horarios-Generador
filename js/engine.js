@@ -261,7 +261,7 @@ export function generateScheduleProposal({
                 s += 140 * deficit;
                 s += matchesTag ? 50 + (orderedTags.length ? (orderedTags.length - tagIdx) * 18 : empRank * 6) : -60;
               } else if (curCount < baseCap + DIST_MARGIN && matchesTag) {
-                s += 35; // Margen suave +1 (ej. relevo 06:00 en miércoles)
+                s += 35;
               } else {
                 s -= 40;
               }
@@ -329,7 +329,7 @@ export function generateScheduleProposal({
     });
   }
 
-  // Pasada 2: Relevo SOLO en huecos OFF libres (nunca rompe turnos ya asignados a un slot con demanda)
+  // Pasada 2: Relevo y rebalanceo (OFF libres o slots excedidos > baseCap, respetando margen +1)
   const relayCountByStaff = new Map(asignaciones.map((a) => [a.staffId, 0]));
   for (const wd of days) {
     for (const [slot, rule] of activeSlots) {
@@ -345,17 +345,33 @@ export function generateScheduleProposal({
           const staffObj = activeStaff.find((s) => s.id === empAsig.staffId);
           if (staffObj?.defaultOffDay === wd.key) return false;
           if (manualLockedDaysByStaff.get(empAsig.staffId)?.has(wd.key)) return false;
+
           const cur = empAsig.dias?.[wd.key];
-          return !cur || cur.text === "OFF";
+          if (!cur || cur.text === "OFF") return true;
+
+          const curSlot = getShiftStartSlot(cur.text);
+          if (!curSlot || curSlot === slot) return false;
+
+          const curBase = baseQuotaByDay[wd.key]?.[curSlot] ?? 0;
+          const curCount = countByDaySlot[wd.key]?.[curSlot] ?? 0;
+          return curBase === 0 || curCount > curBase;
         })
         .sort((a, b) => {
-          const tagA = orderedTags.indexOf(a.etiqueta);
-          const tagB = orderedTags.indexOf(b.etiqueta);
-          const scoreA = (!orderedTags.length ? 60 : tagA !== -1 ? 160 + (orderedTags.length - tagA) * 35 : -40)
-            + (ETIQUETA_RANK[a.etiqueta] || 0) * 20 - (relayCountByStaff.get(a.staffId) || 0) * 90;
-          const scoreB = (!orderedTags.length ? 60 : tagB !== -1 ? 160 + (orderedTags.length - tagB) * 35 : -40)
-            + (ETIQUETA_RANK[b.etiqueta] || 0) * 20 - (relayCountByStaff.get(b.staffId) || 0) * 90;
-          return scoreB - scoreA;
+          const score = (x) => {
+            let s = 0;
+            const tagIdx = orderedTags.indexOf(x.etiqueta);
+            s += !orderedTags.length ? 60 : (tagIdx !== -1 ? 160 + (orderedTags.length - tagIdx) * 35 : -40);
+            s += (ETIQUETA_RANK[x.etiqueta] || 0) * 20;
+            if (x.dias?.[wd.key]?.text === "OFF") s += 140;
+            const curSlot = getShiftStartSlot(x.dias?.[wd.key]?.text);
+            const excess = curSlot
+              ? Math.max(0, (countByDaySlot[wd.key]?.[curSlot] || 0) - (baseQuotaByDay[wd.key]?.[curSlot] || 0))
+              : 0;
+            s += excess * 55;
+            s -= (relayCountByStaff.get(x.staffId) || 0) * 90;
+            return s;
+          };
+          return score(b) - score(a);
         });
 
       for (const cand of candidates) {
@@ -366,9 +382,16 @@ export function generateScheduleProposal({
           continue;
         }
 
+        const prev = cand.dias[wd.key];
+        const prevSlot = getShiftStartSlot(prev?.text);
+        if (prevSlot && Object.prototype.hasOwnProperty.call(countByDaySlot[wd.key], prevSlot)) {
+          countByDaySlot[wd.key][prevSlot] = Math.max(0, countByDaySlot[wd.key][prevSlot] - 1);
+        }
+        if (prev?.flag === "under") yellowCountByDay[wd.key] = Math.max(0, yellowCountByDay[wd.key] - 1);
+        if (!prev || prev.text === "OFF") coberturaPorDia[wd.key] += 1;
+
         cand.dias[wd.key] = { ...ev, colorOverride: shiftInfo.colorOverride || "", relay: true };
         countByDaySlot[wd.key][slot] = (countByDaySlot[wd.key][slot] || 0) + 1;
-        coberturaPorDia[wd.key] += 1;
         relayCountByStaff.set(cand.staffId, (relayCountByStaff.get(cand.staffId) || 0) + 1);
         if (ev.flag === "under") {
           yellowCountByDay[wd.key] += 1;
@@ -380,7 +403,7 @@ export function generateScheduleProposal({
 
       if (deficit > 0) {
         warnings.push(`Sin cobertura diaria en ${wd.label} para ${slot} (faltan ${deficit}).`);
-      } else if ((countByDaySlot[wd.key][slot] || 0) > baseCap) {
+      } else if ((countByDaySlot[wd.key][slot] || 0) > baseCap && (countByDaySlot[wd.key][slot] || 0) <= baseCap + DIST_MARGIN) {
         warnings.push(`Margen +1 en ${wd.label} ${slot}: ${countByDaySlot[wd.key][slot]} personas (base ${baseCap}).`);
       }
     }
