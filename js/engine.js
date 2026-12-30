@@ -102,7 +102,19 @@ function findShiftForSlotInCatalog(catalog, dayKey, slot) {
       return { shift: norm, descripcion: tpl.descripcion || "", colorOverride: tpl.colorOverride || "" };
     }
   }
-  return { shift: `${slot}-15:00`, descripcion: "Relevo", colorOverride: "" };
+  const endMap = {
+    "06:00": "15:00",
+    "07:00": "16:00",
+    "08:00": "17:00",
+    "09:00": "18:00",
+    "10:00": "19:00",
+    "11:00": "20:00",
+    "13:30": "22:00",
+    "14:00": "22:00",
+    "22:00": "07:00",
+    "23:00": "08:00"
+  };
+  return { shift: `${slot}-${endMap[slot] || "15:00"}`, descripcion: "Relevo", colorOverride: "" };
 }
 
 function coversPeakRanges(tpl, days, salesByDay) {
@@ -192,8 +204,9 @@ export function generateScheduleProposal({
   const DIST_MARGIN = 1;
   const baseQuotaByDay = {};
   const countByDaySlot = {};
+  // Solo se contemplan horarios con cantidad >= 1; los que están en 0 se ignoran
   const activeSlots = Object.entries(distributionRules || {})
-    .filter(([, cfg]) => Number(cfg?.cantidad ?? 0) > 0)
+    .filter(([, cfg]) => Number(cfg?.cantidad ?? 0) >= 1)
     .sort(([a], [b]) => a.localeCompare(b));
 
   for (const wd of days) {
@@ -260,32 +273,32 @@ export function generateScheduleProposal({
               const matchesTag = !orderedTags.length || tagIdx !== -1;
 
               if (deficit > 0) {
-                s += 160 * deficit;
-                s += matchesTag ? 55 + (orderedTags.length ? (orderedTags.length - tagIdx) * 20 : empRank * 6) : -70;
+                s += 180 * deficit;
+                s += matchesTag ? 60 + (orderedTags.length ? (orderedTags.length - tagIdx) * 22 : empRank * 6) : -70;
               } else if (curCount < baseCap + DIST_MARGIN && matchesTag) {
                 s += 25;
               } else {
-                s -= 55;
+                s -= 65;
               }
             }
           }
 
-          s += coversPeakRanges(tpl, days, salesByDay) * 25;
-          if (usedIds.has(tpl.id)) s -= 90;
+          s += coversPeakRanges(tpl, days, salesByDay) * 20;
+          if (usedIds.has(tpl.id)) s -= 80;
           s += ((idx * 17 + seed * 31) % 19);
 
           for (const wd of days) {
             const shift = normalizeShiftText(tpl.dias?.[wd.key] || "OFF");
             const carga = Number(workloadByDay[wd.key] || 0);
             if (shift === "OFF") {
-              if (emp.defaultOffDay && wd.key === emp.defaultOffDay) s += 140;
+              if (emp.defaultOffDay && wd.key === emp.defaultOffDay) s += 130;
               if (inc.solicitudDescanso.has(wd.key)) s += 90;
-              s -= carga * 1.1;
+              s -= carga * 1.0;
             } else {
-              s += carga * 0.4 + getTotalHours(shift);
+              s += carga * 0.35 + getTotalHours(shift);
               const ev = evaluateShiftDuration(shift, tpl.descripcion || "");
               if (ev.flag === "under" && maxYellow > 0 && yellowCountByDay[wd.key] >= hardCapYellow) {
-                s -= 220;
+                s -= 200;
               }
             }
           }
@@ -331,7 +344,7 @@ export function generateScheduleProposal({
     });
   }
 
-  // Fase 2: Rebalanceo por día/slot (mueve slots excedidos y cubre OFF libres para acercarse a distributionRules)
+  // Fase 2 & 3: Cobertura forzada de slots >= 1 en TODOS los días
   const relayCountByStaff = new Map(asignaciones.map((a) => [a.staffId, 0]));
   for (const wd of days) {
     for (const [slot, rule] of activeSlots) {
@@ -340,49 +353,55 @@ export function generateScheduleProposal({
       if (deficit <= 0) continue;
 
       const orderedTags = getOrderedAllowedTags(rule);
-      const candidates = asignaciones
-        .filter((empAsig) => {
-          const inc = incMap.get(empAsig.staffId);
-          if (inc?.incapacidadDias.has(wd.key) || inc?.vacacionesDias.has(wd.key) || inc?.solicitudDescanso.has(wd.key)) return false;
-          const staffObj = activeStaff.find((s) => s.id === empAsig.staffId);
-          if (staffObj?.defaultOffDay === wd.key) return false;
-          if (manualLockedDaysByStaff.get(empAsig.staffId)?.has(wd.key)) return false;
 
-          const cur = empAsig.dias?.[wd.key];
-          if (!cur || cur.text === "OFF") return true;
+      const pickCandidates = (allowAnyActiveShift) =>
+        asignaciones
+          .filter((empAsig) => {
+            const inc = incMap.get(empAsig.staffId);
+            if (inc?.incapacidadDias.has(wd.key) || inc?.vacacionesDias.has(wd.key) || inc?.solicitudDescanso.has(wd.key)) return false;
+            if (manualLockedDaysByStaff.get(empAsig.staffId)?.has(wd.key)) return false;
 
-          const curSlot = getShiftStartSlot(cur.text);
-          if (!curSlot || curSlot === slot) return false;
+            const cur = empAsig.dias?.[wd.key];
+            if (!cur || cur.text === "OFF") return true;
 
-          const curBase = baseQuotaByDay[wd.key]?.[curSlot] ?? 0;
-          const curCount = countByDaySlot[wd.key]?.[curSlot] ?? 0;
-          return curBase === 0 || curCount > curBase;
-        })
-        .sort((a, b) => {
-          const score = (x) => {
-            let s = 0;
-            const tagIdx = orderedTags.indexOf(x.etiqueta);
-            s += !orderedTags.length ? 60 : (tagIdx !== -1 ? 180 + (orderedTags.length - tagIdx) * 40 : -50);
-            s += (ETIQUETA_RANK[x.etiqueta] || 0) * 25;
-            if (x.dias?.[wd.key]?.text === "OFF") s += 120;
-            const curSlot = getShiftStartSlot(x.dias?.[wd.key]?.text);
-            const excess = curSlot
-              ? Math.max(0, (countByDaySlot[wd.key]?.[curSlot] || 0) - (baseQuotaByDay[wd.key]?.[curSlot] || 0))
-              : 0;
-            s += excess * 90;
-            s -= (relayCountByStaff.get(x.staffId) || 0) * 25;
-            return s;
-          };
-          return score(b) - score(a);
-        });
+            const curSlot = getShiftStartSlot(cur.text);
+            if (!curSlot || curSlot === slot) return false;
+
+            const curBase = baseQuotaByDay[wd.key]?.[curSlot] ?? 0;
+            const curCount = countByDaySlot[wd.key]?.[curSlot] ?? 0;
+            if (curBase === 0 || curCount > curBase) return true;
+            return allowAnyActiveShift;
+          })
+          .sort((a, b) => {
+            const staffA = activeStaff.find((s) => s.id === a.staffId);
+            const staffB = activeStaff.find((s) => s.id === b.staffId);
+            const offPenA = staffA?.defaultOffDay === wd.key ? -120 : 0;
+            const offPenB = staffB?.defaultOffDay === wd.key ? -120 : 0;
+            const tagA = orderedTags.indexOf(a.etiqueta);
+            const tagB = orderedTags.indexOf(b.etiqueta);
+            const slotA = getShiftStartSlot(a.dias?.[wd.key]?.text);
+            const slotB = getShiftStartSlot(b.dias?.[wd.key]?.text);
+            const exA = slotA ? Math.max(0, (countByDaySlot[wd.key]?.[slotA] || 0) - (baseQuotaByDay[wd.key]?.[slotA] || 0)) : 0;
+            const exB = slotB ? Math.max(0, (countByDaySlot[wd.key]?.[slotB] || 0) - (baseQuotaByDay[wd.key]?.[slotB] || 0)) : 0;
+
+            const scoreA = (!orderedTags.length ? 60 : (tagA !== -1 ? 180 + (orderedTags.length - tagA) * 40 : -50))
+              + (ETIQUETA_RANK[a.etiqueta] || 0) * 25
+              + (a.dias?.[wd.key]?.text === "OFF" ? 130 : 0)
+              + exA * 100 + offPenA - (relayCountByStaff.get(a.staffId) || 0) * 15;
+            const scoreB = (!orderedTags.length ? 60 : (tagB !== -1 ? 180 + (orderedTags.length - tagB) * 40 : -50))
+              + (ETIQUETA_RANK[b.etiqueta] || 0) * 25
+              + (b.dias?.[wd.key]?.text === "OFF" ? 130 : 0)
+              + exB * 100 + offPenB - (relayCountByStaff.get(b.staffId) || 0) * 15;
+            return scoreB - scoreA;
+          });
+
+      let candidates = pickCandidates(false);
+      if (candidates.length < deficit) candidates = pickCandidates(true);
 
       for (const cand of candidates) {
         if (deficit <= 0) break;
         const shiftInfo = findShiftForSlotInCatalog(catalog, wd.key, slot);
         const ev = evaluateShiftDuration(shiftInfo.shift, shiftInfo.descripcion);
-        if (ev.flag === "under" && maxYellow > 0 && yellowCountByDay[wd.key] >= hardCapYellow && candidates.length > 1) {
-          continue;
-        }
 
         const prev = cand.dias[wd.key];
         const prevSlot = getShiftStartSlot(prev?.text);
