@@ -32,6 +32,22 @@ export function subscribeAreaData({ areaId, onStaff, onTemplates, onRules, onSch
   return () => unsubs.forEach((u) => u());
 }
 
+export function subscribeUserPreferences(uid, onPrefs) {
+  if (!uid) return () => {};
+  return onSnapshot(doc(db, "user_preferences", uid), (snap) => {
+    onPrefs(snap.exists() ? snap.data() : { draftAssignments: {}, distributionRules: {}, yellowMaxConfig: { maxPerDay: 0, tolerance: 1 } });
+  });
+}
+
+export async function saveUserPreferences(uid, areaId, patch) {
+  if (!uid) return;
+  await setDoc(
+    doc(db, "user_preferences", uid),
+    { uid, areaId, ...patch, updatedAt: serverTimestamp() },
+    { merge: true }
+  );
+}
+
 export async function saveStaffMember(data) {
   const payload = { ...data, updatedAt: serverTimestamp() };
   if (data.id) {
