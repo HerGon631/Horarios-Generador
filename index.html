@@ -71,6 +71,7 @@
     } from "./js/auth.js";
 
     const LOGIN_AREA_KEY = "pelican_login_area";
+    const BUILD_STORAGE_KEY = "pelican_build_id";
     const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 
     const loginView = document.getElementById("login-view");
@@ -90,14 +91,24 @@
     let uiInitialized = false;
     let stopSync = null;
     let idleTimer = null;
+    let isReloadingForUpdate = false;
 
     const forceLogoutAndReload = async (reason = "") => {
+      if (isReloadingForUpdate) return;
+      isReloadingForUpdate = true;
       try {
         sessionStorage.removeItem(LOGIN_AREA_KEY);
+        localStorage.removeItem("pelican_session");
         await logoutUser();
       } catch {}
+      try {
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+      } catch {}
       if (reason) sessionStorage.setItem("pelican_notice", reason);
-      window.location.reload();
+      window.location.replace(window.location.pathname);
     };
 
     const resetIdleTimer = () => {
@@ -120,18 +131,36 @@
       sessionStorage.removeItem("pelican_notice");
     }
 
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker
-        .register("./sw.js", { updateViaCache: "none" })
-        .then((reg) => reg.update())
-        .catch(() => {});
+    const enforceLatestBuildAndSW = async () => {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          forceLogoutAndReload("Se aplicó una actualización. Inicia sesión nuevamente.");
+        });
+        navigator.serviceWorker.addEventListener("message", (event) => {
+          if (event.data?.type === "SW_UPDATED") {
+            forceLogoutAndReload("Se detectó una actualización. Inicia sesión nuevamente.");
+          }
+        });
+        const reg = await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => null);
+        reg?.update().catch(() => {});
+      }
 
-      navigator.serviceWorker.addEventListener("message", (event) => {
-        if (event.data?.type === "SW_UPDATED") {
-          forceLogoutAndReload("Se detectó una actualización. Inicia sesión nuevamente.");
+      try {
+        const res = await fetch(`./version.json?_=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const remoteBuild = String(data?.build || "").trim();
+        if (!remoteBuild) return;
+        const prevBuild = localStorage.getItem(BUILD_STORAGE_KEY);
+        if (prevBuild && prevBuild !== remoteBuild) {
+          localStorage.setItem(BUILD_STORAGE_KEY, remoteBuild);
+          await forceLogoutAndReload("Nueva versión disponible. Inicia sesión nuevamente.");
+          return;
         }
-      });
-    }
+        localStorage.setItem(BUILD_STORAGE_KEY, remoteBuild);
+      } catch {}
+    };
+    enforceLatestBuildAndSW();
 
     document.getElementById("btn-show-register").addEventListener("click", () => {
       errEl.textContent = "";
