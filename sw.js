@@ -32,7 +32,6 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Siempre intentar red fresca sin HTTP cache para evitar versiones atoradas
   event.respondWith(
     fetch(new Request(req, { cache: "no-store" }))
       .then((res) => {
