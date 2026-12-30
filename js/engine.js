@@ -215,7 +215,6 @@ export function generateScheduleProposal({
     ? orderedStaff.map((_, idx) => orderedStaff[(idx + seed) % orderedStaff.length])
     : [];
 
-  // Pasada 1: Asignación por ID completo optimizando déficit diario + jerarquía de etiquetas
   for (const emp of rotatedStaff) {
     const inc = incMap.get(emp.id) || {
       incapacidadDias: new Set(), vacacionesDias: new Set(), solicitudDescanso: new Set(), extraOffDays: 0
@@ -329,7 +328,6 @@ export function generateScheduleProposal({
     });
   }
 
-  // Pasada 2: Relevo y rebalanceo (OFF libres o slots excedidos > baseCap, respetando margen +1)
   const relayCountByStaff = new Map(asignaciones.map((a) => [a.staffId, 0]));
   for (const wd of days) {
     for (const [slot, rule] of activeSlots) {
