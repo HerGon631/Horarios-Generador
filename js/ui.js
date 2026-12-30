@@ -106,7 +106,7 @@ export const appState = {
   editingTplIdx: null,
   variants: [],
   activeVariantIndex: 0,
-  ultimoResultado: { asignaciones: [], coberturaPorDia: {}, warnings: [], weekDays: buildWeekDays("2026-12-30") },
+  ultimoResultado: { asignaciones: [], coberturaPorDia: {}, capacityByDay: {}, warnings: [], weekDays: buildWeekDays("2026-12-30") },
   meta: {
     razonSocial: "", division: "", sucursal: "", departamento: "La Comer en tu Casa",
     numDepto: "", numSemana: "53", rangoFechas: "2026-12-30 al 2027-01-05"
@@ -406,6 +406,9 @@ function renderReglas(container) {
   const unlockedIdx = appState.editingTplIdx;
   const yellowMax = Number(appState.yellowMaxConfig?.maxPerDay ?? 0);
 
+  const activeStaffCount = appState.staffList.filter((e) => e.activo !== false).length;
+  const totalReqPerDay = Object.values(appState.distributionRules || {}).reduce((acc, cfg) => acc + (Number(cfg?.cantidad) >= 1 ? Number(cfg.cantidad) : 0), 0);
+
   container.innerHTML = `
     <section class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
@@ -463,7 +466,10 @@ function renderReglas(container) {
 
     <section class="card">
       <h2>Distribución de empleados por horario</h2>
-      <p class="muted">Jerarquía fija: <strong>Administrativo &gt; Auxiliar &gt; Apoyo &gt; Capacitación</strong>. Margen fijo de +1 por día para relevos/cruces. Si seleccionas etiquetas sin cantidad, igual se respetan.</p>
+      <p class="muted">
+        Personal activo: <strong>${activeStaffCount}</strong> · Suma de cupos (&ge;1): <strong>${totalReqPerDay}</strong>.
+        Jerarquía fija: <strong>Administrativo &gt; Auxiliar &gt; Apoyo &gt; Capacitación</strong>.
+      </p>
       <div class="table-wrap">
         <table class="data-table">
           <thead><tr><th>Horario (inicio)</th><th>Personas requeridas</th><th>Etiquetas</th></tr></thead>
@@ -567,6 +573,28 @@ function renderHorarios(container) {
   const grupos = groupByEtiqueta(appState.ultimoResultado.asignaciones);
   const staffMap = Object.fromEntries(appState.staffList.map((s) => [s.id, s.nombre]));
   const warnings = appState.ultimoResultado.warnings || [];
+  const capByDay = appState.ultimoResultado.capacityByDay || {};
+  const cobByDay = appState.ultimoResultado.coberturaPorDia || {};
+
+  const capacitySummaryTable = appState.ultimoResultado.asignaciones?.length ? `
+    <div class="table-wrap" style="margin-bottom:12px;">
+      <table class="data-table">
+        <thead><tr><th>Capacidad diaria</th>${days.map((d) => `<th>${d.label}</th>`).join("")}</tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>Disp. (Activos - OFF/Inc)</strong></td>
+            ${days.map((d) => {
+              const c = capByDay[d.key];
+              return `<td class="shift-cell">${c ? `${c.available} <small class="muted">(${c.active}-${c.off})</small>` : "-"}</td>`;
+            }).join("")}
+          </tr>
+          <tr>
+            <td><strong>Cubiertos</strong></td>
+            ${days.map((d) => `<td class="shift-cell"><strong>${cobByDay[d.key] ?? 0}</strong></td>`).join("")}
+          </tr>
+        </tbody>
+      </table>
+    </div>` : "";
 
   const bloques = Array.from(grupos.entries()).map(([etiqueta, items]) => `
     <h3>${etiqueta} (${items.length})</h3>
@@ -616,6 +644,7 @@ function renderHorarios(container) {
         </div>
       </div>
       <div id="sched-msg" class="muted" style="margin-top:6px;"></div>
+      ${capacitySummaryTable}
       ${bloques || `<p class="muted">Pulsa "Generar horario".</p>`}
     </section>
     ${isPelicano ? "" : `
@@ -734,7 +763,7 @@ function renderHorarios(container) {
   container.querySelectorAll("button[data-load-sched]").forEach((btn) => btn.addEventListener("click", () => {
     const h = appState.historialHorarios.find((x) => x.id === btn.dataset.loadSched);
     if (!h) return;
-    appState.ultimoResultado = { asignaciones: h.asignaciones || [], coberturaPorDia: h.coberturaPorDia || {}, warnings: [], weekDays: h.weekDays || appState.weekDays };
+    appState.ultimoResultado = { asignaciones: h.asignaciones || [], coberturaPorDia: h.coberturaPorDia || {}, capacityByDay: h.capacityByDay || {}, warnings: [], weekDays: h.weekDays || appState.weekDays };
     renderHorarios(container);
   }));
 
