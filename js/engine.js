@@ -88,6 +88,23 @@ export function findBestTemplateForManualDraft(manualDays = {}, catalog = []) {
 
 export const findSimilarTemplate = findBestTemplateForManualDraft;
 
+function getShiftStartSlot(shiftRaw) {
+  const norm = normalizeShiftText(shiftRaw);
+  const m = norm.match(/^(\d{2}:\d{2})-\d{2}:\d{2}$/);
+  return m ? m[1] : "";
+}
+
+function findShiftForSlotInCatalog(catalog, dayKey, slot) {
+  for (const tpl of catalog) {
+    const raw = tpl.dias?.[dayKey] || "OFF";
+    const norm = normalizeShiftText(raw);
+    if (norm.startsWith(`${slot}-`)) {
+      return { shift: norm, descripcion: tpl.descripcion || "", colorOverride: tpl.colorOverride || "" };
+    }
+  }
+  return { shift: `${slot}-15:00`, descripcion: "Relevo", colorOverride: "" };
+}
+
 function coversPeakRanges(tpl, days, salesByDay) {
   let hits = 0;
   for (const wd of days) {
@@ -109,15 +126,6 @@ function coversPeakRanges(tpl, days, salesByDay) {
     }
   }
   return hits;
-}
-
-function getTemplateStartSlot(tpl, days) {
-  for (const wd of days) {
-    const norm = normalizeShiftText(tpl.dias?.[wd.key] || "OFF");
-    const m = norm.match(/^(\d{2}:\d{2})-\d{2}:\d{2}$/);
-    if (m) return m[1];
-  }
-  return "";
 }
 
 function indexarIncidencias(incidencias, weekDays, staffList) {
@@ -169,7 +177,7 @@ export function generateScheduleProposal({
   yellowMaxConfig = { maxPerDay: 0, tolerance: 1 },
   seed = 0
 }) {
-  const days = weekDays.length ? weekDays : buildWeekDays("2027-01-06");
+  const days = weekDays.length ? weekDays : buildWeekDays("2026-12-30");
   const catalog = templates46h.length ? templates46h : buildDefaultTemplates46h();
   const salesByDay = Object.fromEntries(salesWeek.map((d) => [d.dia, d]));
   const workloadByDay = computeWorkloadScores(salesWeek);
@@ -181,28 +189,28 @@ export function generateScheduleProposal({
   const yellowCountByDay = Object.fromEntries(days.map((d) => [d.key, 0]));
   const yellowDaysUsed = new Set();
 
-  const remainingQuota = {};
-  for (const [slot, cfg] of Object.entries(distributionRules || {})) {
-    const qty = Number(cfg?.cantidad ?? 0);
-    if (qty > 0) remainingQuota[slot] = qty;
+  const remainingByDay = {};
+  const activeSlots = Object.entries(distributionRules || {}).filter(([, cfg]) => Number(cfg?.cantidad ?? 0) > 0);
+  for (const wd of days) {
+    remainingByDay[wd.key] = {};
+    for (const [slot, cfg] of activeSlots) {
+      remainingByDay[wd.key][slot] = Number(cfg.cantidad || 0);
+    }
   }
 
   const usedIds = new Set();
   const asignaciones = [];
   const coberturaPorDia = Object.fromEntries(days.map((d) => [d.key, 0]));
   const warnings = [];
+  const manualLockedDaysByStaff = new Map();
 
-  // Orden jerárquico fijo + rotación por seed dentro de la misma jerarquía
   const activeStaff = staffList.filter((e) => e.activo !== false);
-  const orderedStaff = [...activeStaff].sort((a, b) => {
-    const diff = (ETIQUETA_RANK[b.etiqueta] || 0) - (ETIQUETA_RANK[a.etiqueta] || 0);
-    if (diff !== 0) return diff;
-    return 0;
-  });
+  const orderedStaff = [...activeStaff].sort((a, b) => (ETIQUETA_RANK[b.etiqueta] || 0) - (ETIQUETA_RANK[a.etiqueta] || 0));
   const rotatedStaff = orderedStaff.length
     ? orderedStaff.map((_, idx) => orderedStaff[(idx + seed) % orderedStaff.length])
     : [];
 
+  // Pasada 1: Asignación base (borradores -> ID similar, distribución diaria, carga %, horas pico)
   for (const emp of rotatedStaff) {
     const inc = incMap.get(emp.id) || {
       incapacidadDias: new Set(), vacacionesDias: new Set(), solicitudDescanso: new Set(), extraOffDays: 0
@@ -214,44 +222,51 @@ export function generateScheduleProposal({
     const rawDraft = draftAssignments?.[emp.id] || null;
     const manualDays = rawDraft?.dias && typeof rawDraft.dias === "object" ? rawDraft.dias : rawDraft;
     const hasManual = manualDays && Object.values(manualDays).some((v) => String(v || "").trim() !== "");
+    const lockedSet = new Set(
+      Object.entries(manualDays || {})
+        .filter(([, v]) => String(v || "").trim() !== "")
+        .map(([k]) => k)
+    );
+    manualLockedDaysByStaff.set(emp.id, lockedSet);
 
     let elegido = null;
     if (hasManual) {
-      // Nunca plasma el texto crudo del borrador: resuelve el ID similar más cercano
       elegido = findBestTemplateForManualDraft(manualDays, catalog);
       warnings.push(`${emp.nombre}: borrador resuelto a ID ${elegido?.id || "SIN_ID"}.`);
     } else {
       const ranked = [...catalog].sort((a, b) => {
         const score = (tpl, idx) => {
           let s = 0;
-          const slot = getTemplateStartSlot(tpl, days);
-          const rule = distributionRules?.[slot];
-          const allowedTags = Array.isArray(rule?.etiquetas) ? rule.etiquetas : [];
-          const ruleRank = highestSelectedTagRank(allowedTags);
           const empRank = ETIQUETA_RANK[emp.etiqueta] || 0;
 
-          if (slot && (remainingQuota[slot] || 0) > 0) {
-            s += 320;
-            if (!allowedTags.length || allowedTags.includes(emp.etiqueta)) {
-              s += 180 + empRank * 25;
-            } else {
-              s -= 140;
+          for (const wd of days) {
+            const slot = getShiftStartSlot(tpl.dias?.[wd.key]);
+            if (!slot) continue;
+            const rule = distributionRules?.[slot];
+            const allowedTags = Array.isArray(rule?.etiquetas) ? rule.etiquetas : [];
+            const dayRem = remainingByDay[wd.key]?.[slot] || 0;
+
+            if (dayRem > 0) {
+              s += 95;
+              if (!allowedTags.length || allowedTags.includes(emp.etiqueta)) s += 45 + empRank * 8;
+              else s -= 55;
+            } else if (allowedTags.length && allowedTags.includes(emp.etiqueta)) {
+              s += 25 + highestSelectedTagRank(allowedTags) * 4;
             }
-          } else if (allowedTags.length && allowedTags.includes(emp.etiqueta)) {
-            // Respetar etiquetas seleccionadas aunque cantidad sea 0
-            s += 120 + ruleRank * 15;
           }
 
           s += coversPeakRanges(tpl, days, salesByDay) * 45;
-          if (usedIds.has(tpl.id)) s -= 180;
+          if (usedIds.has(tpl.id)) s -= 160;
           s += ((idx * 17 + seed * 31) % 29);
 
           for (const wd of days) {
             const shift = normalizeShiftText(tpl.dias?.[wd.key] || "OFF");
             const carga = Number(workloadByDay[wd.key] || 0);
             if (shift === "OFF") {
-              if (emp.defaultOffDay && wd.key === emp.defaultOffDay) s += 140;
-              if (inc.solicitudDescanso.has(wd.key)) s += 90;
+              const slotNeeded = Object.keys(remainingByDay[wd.key] || {}).some((sl) => (remainingByDay[wd.key][sl] || 0) > 0);
+              if (slotNeeded) s -= 190;
+              if (emp.defaultOffDay && wd.key === emp.defaultOffDay) s += 110;
+              if (inc.solicitudDescanso.has(wd.key)) s += 80;
               s -= carga * 1.5;
             } else {
               s += carga * 0.6 + getTotalHours(shift);
@@ -268,14 +283,18 @@ export function generateScheduleProposal({
       elegido = ranked[0];
     }
 
-    const chosenSlot = elegido ? getTemplateStartSlot(elegido, days) : "";
-    if (chosenSlot && (remainingQuota[chosenSlot] || 0) > 0) remainingQuota[chosenSlot] -= 1;
     if (elegido?.id) usedIds.add(elegido.id);
 
     const diasEvaluados = {};
     for (const wd of days) {
-      const rawShift = elegido?.dias?.[wd.key] || "OFF";
+      const manualVal = hasManual ? String(manualDays?.[wd.key] || "").trim() : "";
+      const rawShift = manualVal || elegido?.dias?.[wd.key] || "OFF";
       const esOff = normalizeShiftText(rawShift) === "OFF";
+
+      const slot = getShiftStartSlot(rawShift);
+      if (slot && (remainingByDay[wd.key]?.[slot] || 0) > 0) {
+        remainingByDay[wd.key][slot] -= 1;
+      }
 
       if (inc.incapacidadDias.has(wd.key)) { diasEvaluados[wd.key] = { text: "INC", flag: "neutral" }; continue; }
       if (inc.vacacionesDias.has(wd.key)) { diasEvaluados[wd.key] = esOff ? { text: "OFF", flag: "off" } : { text: "VAC", flag: "neutral" }; continue; }
@@ -297,6 +316,63 @@ export function generateScheduleProposal({
       idHorario: elegido?.id || catalog[0]?.id || "SIN_ID",
       dias: diasEvaluados
     });
+  }
+
+  // Pasada 2: Cobertura compartida / relevo para huecos diarios restantes
+  const relayCountByStaff = new Map(asignaciones.map((a) => [a.staffId, 0]));
+  for (const wd of days) {
+    for (const [slot, rule] of activeSlots) {
+      let rem = remainingByDay[wd.key]?.[slot] || 0;
+      if (rem <= 0) continue;
+
+      const allowedTags = Array.isArray(rule?.etiquetas) ? rule.etiquetas : [];
+      const candidates = asignaciones
+        .filter((empAsig) => {
+          const inc = incMap.get(empAsig.staffId);
+          if (inc?.incapacidadDias.has(wd.key) || inc?.vacacionesDias.has(wd.key) || inc?.solicitudDescanso.has(wd.key)) return false;
+          const staffObj = activeStaff.find((s) => s.id === empAsig.staffId);
+          if (staffObj?.defaultOffDay === wd.key) return false;
+          if (manualLockedDaysByStaff.get(empAsig.staffId)?.has(wd.key)) return false;
+          const cur = empAsig.dias?.[wd.key];
+          return !cur || cur.text === "OFF" || getShiftStartSlot(cur.text) !== slot;
+        })
+        .sort((a, b) => {
+          const score = (x) => {
+            let s = 0;
+            if (!allowedTags.length || allowedTags.includes(x.etiqueta)) s += 120;
+            s += (ETIQUETA_RANK[x.etiqueta] || 0) * 20;
+            if (x.dias?.[wd.key]?.text === "OFF") s += 60;
+            s -= (relayCountByStaff.get(x.staffId) || 0) * 90;
+            return s;
+          };
+          return score(b) - score(a);
+        });
+
+      for (const cand of candidates) {
+        if (rem <= 0) break;
+        const shiftInfo = findShiftForSlotInCatalog(catalog, wd.key, slot);
+        const ev = evaluateShiftDuration(shiftInfo.shift, shiftInfo.descripcion);
+        if (ev.flag === "under" && maxYellow > 0 && yellowCountByDay[wd.key] >= hardCapYellow && candidates.length > 1) {
+          continue;
+        }
+
+        const prev = cand.dias[wd.key];
+        if (prev?.flag === "under") yellowCountByDay[wd.key] = Math.max(0, yellowCountByDay[wd.key] - 1);
+        if (!prev || prev.text === "OFF") coberturaPorDia[wd.key] += 1;
+
+        cand.dias[wd.key] = { ...ev, colorOverride: shiftInfo.colorOverride || "", relay: true };
+        relayCountByStaff.set(cand.staffId, (relayCountByStaff.get(cand.staffId) || 0) + 1);
+        if (ev.flag === "under") {
+          yellowCountByDay[wd.key] += 1;
+          yellowDaysUsed.add(wd.label);
+        }
+        rem -= 1;
+        warnings.push(`Relevo ${wd.label} ${slot}: cubierto por ${cand.nombre} (base ${cand.idHorario}).`);
+      }
+
+      remainingByDay[wd.key][slot] = rem;
+      if (rem > 0) warnings.push(`Sin cobertura diaria en ${wd.label} para ${slot} (faltan ${rem}).`);
+    }
   }
 
   if (maxYellow > 0) {
