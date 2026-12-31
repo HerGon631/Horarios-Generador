@@ -3,7 +3,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-aut
 import { getFirestore } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const firebaseConfig = {
-  apiKey:  "AIzaSyAjGEkDPurAG7hizSuAUUhF4RYluhIbZIA",
+  apiKey: "AIzaSyAjGEkDPurAG7hizSuAUUhF4RYluhIbZIA",
   authDomain: "horarios-generador.firebaseapp.com",
   projectId: "horarios-generador",
   storageBucket: "horarios-generador.firebasestorage.app",
