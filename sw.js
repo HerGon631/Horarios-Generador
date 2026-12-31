@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "pelican-horarios-";
-const RUNTIME_CACHE = `${CACHE_PREFIX}runtime`;
+const RUNTIME_CACHE = `${CACHE_PREFIX}runtime-2026-12-31-01`;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
@@ -20,7 +20,7 @@ self.addEventListener("activate", (event) => {
       .then(async () => {
         const clients = await self.clients.matchAll({ type: "window" });
         for (const client of clients) {
-          client.postMessage({ type: "SW_UPDATED" });
+          client.postMessage({ type: "SW_UPDATED", cache: RUNTIME_CACHE });
         }
       })
   );
