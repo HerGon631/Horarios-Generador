@@ -26,7 +26,7 @@ export function buildScheduleDocumentHTML({ meta = {}, asignaciones = [], weekDa
             <tr>
               <td>${emp.numEmpleado || "-"}</td>
               <td><strong>${emp.nombre}</strong><br><small>ID: ${emp.idHorario}</small></td>
-              ${weekDays.map((d) => `<td>${emp.dias?.[d.key]?.text || "OFF"}</td>`).join("")}
+              ${weekDays.map((d) => `<td class="flag-${emp.dias?.[d.key]?.flag || "off"}">${emp.dias?.[d.key]?.text || "OFF"}</td>`).join("")}
             </tr>`).join("")}
         </tbody>
       </table>`)
@@ -43,6 +43,8 @@ export function buildScheduleDocumentHTML({ meta = {}, asignaciones = [], weekDa
       table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
       th, td { border: 1px solid #999; padding: 4px 6px; text-align: left; }
       th { background: #eef7df; }
+      .flag-under { background: #fff8db; color: #8a6100; font-weight: 700; }
+      .flag-over { background: #fde8e8; color: #c62828; font-weight: 700; }
       .firmas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 28px; text-align: center; }
       .firma { border-top: 1px solid #333; padding-top: 4px; }
     </style>
