@@ -188,6 +188,14 @@ export function generateScheduleProposal({
   const warnings = [];
   const usedIds = new Set();
 
+  // Diagnóstico rápido de plantillas activas por día
+  const tplActiveByDay = Object.fromEntries(
+    days.map((wd) => [
+      wd.key,
+      catalog.filter((t) => normalizeShiftText(t.dias?.[wd.key] || "OFF") !== "OFF").length
+    ])
+  );
+
   const capacityByDay = {};
   for (const wd of days) {
     let offCount = 0;
@@ -227,17 +235,14 @@ export function generateScheduleProposal({
       const sh = blocked ? "OFF" : normalizeShiftText(tpl.dias?.[wd.key] || "OFF");
       const isOff = sh === "OFF";
 
-      // Cobertura diaria: prioridad máxima a días en 0
       if (!isOff && dayWorkCount[wd.key] === 0) s += 900;
       else if (!isOff && dayWorkCount[wd.key] < Math.max(1, Math.floor(capacityByDay[wd.key].available * 0.5))) s += 140;
 
-      // Descanso preferido: se respeta si no deja el día en 0
       if (!blocked && emp.defaultOffDay === wd.key) {
         if (isOff) s += 180;
         else s += dayWorkCount[wd.key] === 0 ? 500 : -220;
       }
 
-      // Ajuste a ventana de operación configurada en Ventas
       const sale = salesByDay[wd.key];
       if (!isOff && sale?.operacionInicio && sale?.operacionFin) {
         const [tS, tE] = sh.split("-").map(toMinutes);
@@ -305,7 +310,6 @@ export function generateScheduleProposal({
     return { emp, inc, manualDays, hasManual, tpl: elegido };
   });
 
-  // Pasada de optimización: eliminar días en 0 y faltantes de slots activos
   const computeGlobalPenalty = () => {
     let p = 0;
     for (const wd of days) {
@@ -368,9 +372,11 @@ export function generateScheduleProposal({
 
   for (const wd of days) {
     const cap = capacityByDay[wd.key];
-    warnings.push(`Capacidad ${wd.label}: ${cap.available} disp. (${cap.active} activos - ${cap.off} OFF/inc) · cubiertos ${coberturaPorDia[wd.key]}.`);
+    warnings.push(
+      `Capacidad ${wd.label}: ${cap.available} disp. (${cap.active} activos - ${cap.off} OFF/inc) · cubiertos ${coberturaPorDia[wd.key]} · IDs activos en catálogo: ${tplActiveByDay[wd.key]}/${catalog.length}.`
+    );
     if (coberturaPorDia[wd.key] === 0 && cap.available > 0) {
-      warnings.push(`Sin cobertura total (0) en ${wd.label} — el catálogo actual no tiene turnos activos ese día.`);
+      warnings.push(`Sin cobertura total (0) en ${wd.label} — revisa si el CSV de plantillas tiene OFF en ${wd.key}.`);
     }
     for (const [slot, cfg] of activeSlots) {
       const req = Number(cfg.cantidad || 0);
