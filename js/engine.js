@@ -188,7 +188,6 @@ export function generateScheduleProposal({
   const warnings = [];
   const usedIds = new Set();
 
-  // Diagnóstico rápido de plantillas activas por día
   const tplActiveByDay = Object.fromEntries(
     days.map((wd) => [
       wd.key,
@@ -235,12 +234,12 @@ export function generateScheduleProposal({
       const sh = blocked ? "OFF" : normalizeShiftText(tpl.dias?.[wd.key] || "OFF");
       const isOff = sh === "OFF";
 
-      if (!isOff && dayWorkCount[wd.key] === 0) s += 900;
-      else if (!isOff && dayWorkCount[wd.key] < Math.max(1, Math.floor(capacityByDay[wd.key].available * 0.5))) s += 140;
+      if (!isOff && dayWorkCount[wd.key] === 0) s += 1600;
+      else if (!isOff && dayWorkCount[wd.key] < Math.max(1, Math.floor(capacityByDay[wd.key].available * 0.5))) s += 180;
 
       if (!blocked && emp.defaultOffDay === wd.key) {
-        if (isOff) s += 180;
-        else s += dayWorkCount[wd.key] === 0 ? 500 : -220;
+        if (isOff) s += 160;
+        else s += dayWorkCount[wd.key] === 0 ? 900 : -240;
       }
 
       const sale = salesByDay[wd.key];
@@ -313,7 +312,7 @@ export function generateScheduleProposal({
   const computeGlobalPenalty = () => {
     let p = 0;
     for (const wd of days) {
-      if (capacityByDay[wd.key].available > 0 && dayWorkCount[wd.key] === 0) p += 5000;
+      if (capacityByDay[wd.key].available > 0 && dayWorkCount[wd.key] === 0) p += 10000;
       for (const [slot, cfg] of activeSlots) {
         const req = Number(cfg.cantidad || 0);
         const cur = countByDaySlot[wd.key]?.[slot] || 0;
@@ -324,7 +323,7 @@ export function generateScheduleProposal({
     return p;
   };
 
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 3; pass++) {
     for (const row of rows) {
       if (row.hasManual) continue;
       const currentPenalty = computeGlobalPenalty();
@@ -342,6 +341,19 @@ export function generateScheduleProposal({
       }
       row.tpl = bestTpl;
       addCounts(row.emp, row.tpl, row.manualDays, false, row.inc, +1);
+    }
+  }
+
+  // Respaldo duro: si algún día con disponibilidad sigue en 0, forzar un ID que trabaje ese día
+  for (const wd of days) {
+    if (capacityByDay[wd.key].available === 0 || dayWorkCount[wd.key] > 0) continue;
+    const candidateTpl = catalog.find((t) => normalizeShiftText(t.dias?.[wd.key] || "OFF") !== "OFF");
+    const targetRow = rows.find((r) => !r.hasManual);
+    if (candidateTpl && targetRow) {
+      addCounts(targetRow.emp, targetRow.tpl, targetRow.manualDays, false, targetRow.inc, -1);
+      targetRow.tpl = candidateTpl;
+      addCounts(targetRow.emp, targetRow.tpl, targetRow.manualDays, false, targetRow.inc, +1);
+      warnings.push(`Respaldo aplicado en ${wd.label}: se asignó ${candidateTpl.id} a ${targetRow.emp.nombre}.`);
     }
   }
 
