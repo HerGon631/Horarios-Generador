@@ -24,19 +24,6 @@ import {
 const BASE_DIAS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
 const PICO_LAPSOS = ["06-09", "09-12", "12-15", "15-18", "18-21", "21-23"];
 
-async function runUiAction(msgSelector, container, actionFn, successText) {
-  const msgEl = container?.querySelector(msgSelector);
-  try {
-    await actionFn();
-    if (msgEl && successText) msgEl.textContent = successText;
-  } catch (err) {
-    console.error(err);
-    const detail = err?.message || String(err);
-    if (msgEl) msgEl.textContent = `Error: ${detail}`;
-    alert(`No se pudo completar la acción: ${detail}`);
-  }
-}
-
 function defaultSalesWeek() {
   return BASE_DIAS.map((dia) => ({
     dia, importe: 0, unidades: 0, pedidos: 0, ticketPromedio: 0, pesoVenta: 0,
@@ -277,8 +264,8 @@ function renderPersonal(container) {
           <td>${inc.fechaInicio}${inc.fechaFin && inc.fechaFin !== inc.fechaInicio ? ` → ${inc.fechaFin}` : ""}</td>
           <td>${inc.detalle || "-"}</td><td>${inc.estado}</td>
           <td>
-            ${showActions && inc.estado === "pendiente" ? `<button type="button" data-edit-inc="${inc.id}">Editar</button>` : ""}
-            ${showActions && canManageInc ? `<button type="button" data-act="ok" data-id="${inc.id}" data-tipo="${inc.tipo}">${inc.tipo === "incapacidad" ? "Validar" : "Autorizar"}</button>${inc.tipo !== "incapacidad" ? `<button type="button" data-act="no" data-id="${inc.id}" data-tipo="${inc.tipo}">Denegar</button>` : ""}` : ""}
+            ${showActions && inc.estado === "pendiente" ? `<button data-edit-inc="${inc.id}">Editar</button>` : ""}
+            ${showActions && canManageInc ? `<button data-act="ok" data-id="${inc.id}" data-tipo="${inc.tipo}">${inc.tipo === "incapacidad" ? "Validar" : "Autorizar"}</button>${inc.tipo !== "incapacidad" ? `<button data-act="no" data-id="${inc.id}" data-tipo="${inc.tipo}">Denegar</button>` : ""}` : ""}
           </td>
         </tr>`).join("") : `<tr><td colspan="6" class="muted">Sin registros</td></tr>`}
       </tbody>
@@ -302,7 +289,7 @@ function renderPersonal(container) {
         <thead><tr><th>N° Empleado</th><th>Nombre</th><th>Puesto</th><th>Etiqueta</th><th>OFF</th><th>Acciones</th></tr></thead>
         <tbody>${appState.staffList.map((s) => `
           <tr><td><strong>${s.numEmpleado || "-"}</strong></td><td>${s.nombre}</td><td>${s.puesto || "-"}</td><td>${s.etiqueta || "Auxiliar"}</td><td>${s.defaultOffDay || "Auto"}</td>
-          <td><button type="button" data-edit-staff="${s.id}">Editar</button><button type="button" data-del-staff="${s.id}">Eliminar</button></td></tr>`).join("")}
+          <td><button data-edit-staff="${s.id}">Editar</button><button data-del-staff="${s.id}">Eliminar</button></td></tr>`).join("")}
         </tbody>
       </table></div>
     </section>`;
@@ -326,11 +313,12 @@ function renderPersonal(container) {
     <section class="card">${renderIncTable("Pendientes / Por validar", pendientes, true)}${renderIncTable("Autorizadas", autorizadas)}${renderIncTable("Validadas", validadas)}${renderIncTable("Denegadas", denegadas)}</section>`;
 
   const staffForm = container.querySelector("#staff-form");
+  const stMsg = container.querySelector("#st-msg");
   if (staffForm) {
     staffForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      await runUiAction("#st-msg", container, async () => {
-        const payload = {
+      try {
+        await saveStaffMember({
           id: container.querySelector("#st-id").value || undefined,
           numEmpleado: container.querySelector("#st-num").value.trim(),
           nombre: container.querySelector("#st-nombre").value.trim(),
@@ -339,17 +327,13 @@ function renderPersonal(container) {
           defaultOffDay: container.querySelector("#st-off").value || "",
           areaId: appState.areaId,
           activo: true
-        };
-        const savedId = await saveStaffMember(payload);
-        const idFinal = payload.id || savedId || `local-${Date.now()}`;
-        const record = { ...payload, id: idFinal };
-        const idx = appState.staffList.findIndex((x) => x.id === idFinal);
-        if (idx >= 0) appState.staffList[idx] = record;
-        else appState.staffList.push(record);
-        staffForm.reset();
+        });
+        e.target.reset();
         container.querySelector("#st-id").value = "";
-        renderPersonal(container);
-      }, "Colaborador guardado.");
+        if (stMsg) stMsg.textContent = "Colaborador guardado.";
+      } catch (err) {
+        if (stMsg) stMsg.textContent = `Error al guardar: ${err.code || err.message}`;
+      }
     });
     container.querySelectorAll("button[data-edit-staff]").forEach((btn) => btn.addEventListener("click", () => {
       const s = appState.staffList.find((x) => x.id === btn.dataset.editStaff);
@@ -362,13 +346,12 @@ function renderPersonal(container) {
       container.querySelector("#st-off").value = s.defaultOffDay || "";
     }));
     container.querySelectorAll("button[data-del-staff]").forEach((btn) => btn.addEventListener("click", async () => {
-      const id = btn.dataset.delStaff;
       if (!confirm("¿Eliminar este colaborador?")) return;
-      await runUiAction("#st-msg", container, async () => {
-        await deleteStaffMember(id);
-        appState.staffList = appState.staffList.filter((x) => x.id !== id);
-        renderPersonal(container);
-      }, "Colaborador eliminado.");
+      try {
+        await deleteStaffMember(btn.dataset.delStaff);
+      } catch (err) {
+        if (stMsg) stMsg.textContent = `Error al eliminar: ${err.code || err.message}`;
+      }
     }));
   }
 
@@ -379,6 +362,7 @@ function renderPersonal(container) {
   const lblFin = container.querySelector("#lbl-inc-fin");
   const lblHora = container.querySelector("#lbl-inc-hora");
   const counterEl = container.querySelector("#inc-counter");
+  const incMsg = container.querySelector("#inc-msg");
 
   const syncIncUI = () => {
     const t = tipoEl.value;
@@ -400,18 +384,21 @@ function renderPersonal(container) {
 
   container.querySelector("#inc-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    await runUiAction("#inc-msg", container, async () => {
-      const editId = container.querySelector("#inc-edit-id").value;
-      const t = tipoEl.value;
-      const fInicio = inicioEl.value;
-      const fFin = t === "horario" || t === "descanso" ? fInicio : finEl.value;
-      const det = container.querySelector("#inc-detalle").value.trim();
+    const editId = container.querySelector("#inc-edit-id").value;
+    const t = tipoEl.value;
+    const fInicio = inicioEl.value;
+    const fFin = t === "horario" || t === "descanso" ? fInicio : finEl.value;
+    const det = container.querySelector("#inc-detalle").value.trim();
+    try {
       if (editId) await updateIncidencia(editId, { staffId: staffEl.value, tipo: t, fechaInicio: fInicio, fechaFin: fFin, detalle: det });
       else await crearSolicitudIncidencia({ staffId: staffEl.value, areaId: appState.areaId, tipo: t, fechaInicio: fInicio, fechaFin: fFin, detalle: det, creadoPorUid: appState.session?.uid || "" });
       e.target.reset();
       container.querySelector("#inc-edit-id").value = "";
       syncIncUI();
-    }, "Solicitud guardada.");
+      if (incMsg) incMsg.textContent = "Solicitud guardada.";
+    } catch (err) {
+      if (incMsg) incMsg.textContent = `Error al guardar incidencia: ${err.code || err.message}`;
+    }
   });
   container.querySelectorAll("button[data-edit-inc]").forEach((btn) => btn.addEventListener("click", () => {
     const inc = appState.incidencias.find((x) => x.id === btn.dataset.editInc);
@@ -422,10 +409,12 @@ function renderPersonal(container) {
     syncIncUI();
   }));
   container.querySelectorAll("button[data-act]").forEach((btn) => btn.addEventListener("click", async () => {
-    await runUiAction("#inc-msg", container, async () => {
-      const nuevoEstado = btn.dataset.act === "no" ? "denegada" : btn.dataset.tipo === "incapacidad" ? "validada" : "autorizada";
+    const nuevoEstado = btn.dataset.act === "no" ? "denegada" : btn.dataset.tipo === "incapacidad" ? "validada" : "autorizada";
+    try {
       await resolverIncidencia({ incidenciaId: btn.dataset.id, tipo: btn.dataset.tipo, nuevoEstado, session: appState.session });
-    }, "Estado actualizado.");
+    } catch (err) {
+      if (incMsg) incMsg.textContent = `Error al resolver incidencia: ${err.code || err.message}`;
+    }
   }));
 }
 
@@ -465,6 +454,7 @@ function renderReglas(container) {
               const realIdx = catalog.indexOf(tpl);
               const isEditing = unlockedIdx === realIdx;
               const dis = isEditing ? "" : "disabled";
+              const docId = tpl.docId || tpl.id;
               return `
                 <tr class="${getTemplateSemaphoreClass(tpl)}">
                   <td><input data-tpl-idx="${realIdx}" data-tf="id" value="${tpl.id}" ${dis} style="width:130px;" /></td>
@@ -479,8 +469,8 @@ function renderReglas(container) {
                     </select>
                   </td>
                   <td style="white-space:nowrap;">
-                    ${isEditing ? `<button type="button" class="btn-primary" data-save-tpl="${realIdx}">Guardar</button><button type="button" data-cancel-tpl>Cancelar</button>` : `<button type="button" data-edit-tpl="${realIdx}">Editar</button>`}
-                    ${tpl.docId ? `<button type="button" data-del-tpl="${tpl.docId}">Borrar</button>` : ""}
+                    ${isEditing ? `<button class="btn-primary" data-save-tpl="${realIdx}">Guardar</button><button data-cancel-tpl>Cancelar</button>` : `<button data-edit-tpl="${realIdx}">Editar</button>`}
+                    ${tpl.docId ? `<button data-del-tpl="${docId}">Borrar</button>` : ""}
                   </td>
                 </tr>`;
             }).join("")}</tbody>
@@ -541,36 +531,46 @@ function renderReglas(container) {
     appState.yellowMaxConfig = { maxPerDay: maxVal, tolerance: 1 };
   };
 
+  const distMsg = container.querySelector("#dist-msg");
+  const tplMsg = container.querySelector("#tpl-msg");
+
   container.querySelectorAll("button[data-dist-slot]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      await runUiAction("#dist-msg", container, async () => {
-        syncDistInputsToState();
-        const slot = btn.dataset.distSlot;
-        const tag = btn.dataset.tag;
-        const prev = appState.distributionRules[slot] || { cantidad: 0, etiquetas: [] };
-        const tags = new Set(prev.etiquetas || []);
-        if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
-        appState.distributionRules[slot] = { ...prev, etiquetas: Array.from(tags) };
+      syncDistInputsToState();
+      const slot = btn.dataset.distSlot;
+      const tag = btn.dataset.tag;
+      const prev = appState.distributionRules[slot] || { cantidad: 0, etiquetas: [] };
+      const tags = new Set(prev.etiquetas || []);
+      if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
+      appState.distributionRules[slot] = { ...prev, etiquetas: Array.from(tags) };
+      try {
         await persistPrefs({ distributionRules: appState.distributionRules, yellowMaxConfig: appState.yellowMaxConfig });
         renderReglas(container);
-      });
+      } catch (err) {
+        if (distMsg) distMsg.textContent = `Error al guardar: ${err.code || err.message}`;
+      }
     });
   });
 
   container.querySelector("#btn-save-dist").addEventListener("click", async () => {
-    await runUiAction("#dist-msg", container, async () => {
-      syncDistInputsToState();
+    syncDistInputsToState();
+    try {
       await persistPrefs({ distributionRules: appState.distributionRules, yellowMaxConfig: appState.yellowMaxConfig });
-    }, "Reglas guardadas en Firebase.");
+      if (distMsg) distMsg.textContent = "Reglas guardadas en Firebase.";
+    } catch (err) {
+      if (distMsg) distMsg.textContent = `Error al guardar: ${err.code || err.message}`;
+    }
   });
 
   container.querySelector("#btn-clear-dist").addEventListener("click", async () => {
-    await runUiAction("#dist-msg", container, async () => {
-      appState.distributionRules = {};
-      appState.yellowMaxConfig = { maxPerDay: 0, tolerance: 1 };
+    appState.distributionRules = {};
+    appState.yellowMaxConfig = { maxPerDay: 0, tolerance: 1 };
+    try {
       await persistPrefs({ distributionRules: {}, yellowMaxConfig: appState.yellowMaxConfig });
       renderReglas(container);
-    }, "Distribución limpiada.");
+    } catch (err) {
+      if (distMsg) distMsg.textContent = `Error al limpiar: ${err.code || err.message}`;
+    }
   });
 
   container.querySelector("#tpl-search").addEventListener("input", (e) => { appState.tplFilter = e.target.value; renderReglas(container); });
@@ -578,21 +578,24 @@ function renderReglas(container) {
   container.querySelector("#tpl-csv-file").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    await runUiAction("#tpl-msg", container, async () => {
+    try {
       const list = parseTemplatesCSV(await file.text());
       for (const tpl of list) await saveTemplate(appState.areaId, tpl);
-      container.querySelector("#tpl-msg").textContent = `Se cargaron ${list.length} IDs.`;
-    });
+      if (tplMsg) tplMsg.textContent = `Se cargaron ${list.length} IDs.`;
+    } catch (err) {
+      if (tplMsg) tplMsg.textContent = `Error cargando CSV: ${err.code || err.message}`;
+    }
   });
   container.querySelectorAll("button[data-edit-tpl]").forEach((btn) => btn.addEventListener("click", () => { appState.editingTplIdx = Number(btn.dataset.editTpl); renderReglas(container); }));
   container.querySelector("button[data-cancel-tpl]")?.addEventListener("click", () => { appState.editingTplIdx = null; renderReglas(container); });
   container.querySelectorAll("button[data-save-tpl]").forEach((btn) => btn.addEventListener("click", async () => {
-    await runUiAction("#tpl-msg", container, async () => {
-      const idx = Number(btn.dataset.saveTpl);
-      const base = catalog[idx];
-      const dias = { ...(base.dias || {}) };
-      container.querySelectorAll(`input[data-tpl-idx="${idx}"][data-td]`).forEach((inp) => { dias[inp.dataset.td] = inp.value.trim() || "OFF"; });
+    const idx = Number(btn.dataset.saveTpl);
+    const base = catalog[idx];
+    const dias = { ...(base.dias || {}) };
+    container.querySelectorAll(`input[data-tpl-idx="${idx}"][data-td]`).forEach((inp) => { dias[inp.dataset.td] = inp.value.trim() || "OFF"; });
+    try {
       await saveTemplate(appState.areaId, {
+        docId: base.docId || base.id,
         id: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="id"]`).value.trim(),
         descripcion: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="descripcion"]`).value.trim(),
         colorOverride: container.querySelector(`select[data-tpl-idx="${idx}"][data-tf="colorOverride"]`).value,
@@ -600,16 +603,17 @@ function renderReglas(container) {
       });
       appState.editingTplIdx = null;
       renderReglas(container);
-    }, "ID guardado.");
+    } catch (err) {
+      if (tplMsg) tplMsg.textContent = `Error al guardar ID: ${err.code || err.message}`;
+    }
   }));
   container.querySelectorAll("button[data-del-tpl]").forEach((btn) => btn.addEventListener("click", async () => {
-    const docId = btn.dataset.delTpl;
     if (!confirm("¿Eliminar este ID?")) return;
-    await runUiAction("#tpl-msg", container, async () => {
-      await deleteTemplate(docId);
-      appState.templates46h = appState.templates46h.filter((t) => t.docId !== docId);
-      renderReglas(container);
-    }, "ID eliminado.");
+    try {
+      await deleteTemplate(btn.dataset.delTpl);
+    } catch (err) {
+      if (tplMsg) tplMsg.textContent = `Error al borrar ID: ${err.code || err.message}`;
+    }
   }));
 }
 
@@ -716,7 +720,7 @@ function renderHorarios(container) {
     <section class="card">
       <h3>Historial (${appState.historialHorarios.length})</h3>
       <div class="table-wrap"><table class="data-table"><thead><tr><th>Semana</th><th>Rango</th><th>Acciones</th></tr></thead><tbody>${appState.historialHorarios.map((h) => `
-        <tr><td>${h.semanaId}</td><td>${h.meta?.rangoFechas || "-"}</td><td><button type="button" data-load-sched="${h.id}">Cargar</button>${isPelicano ? "" : `<button type="button" data-del-sched="${h.id}">Eliminar</button>`}</td></tr>`).join("")}</tbody></table></div>
+        <tr><td>${h.semanaId}</td><td>${h.meta?.rangoFechas || "-"}</td><td><button data-load-sched="${h.id}">Cargar</button>${isPelicano ? "" : `<button data-del-sched="${h.id}">Eliminar</button>`}</td></tr>`).join("")}</tbody></table></div>
     </section>
     <div id="coverage-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
       <div class="modal-card">
@@ -731,6 +735,8 @@ function renderHorarios(container) {
     </div>`;
 
   const modal = container.querySelector("#coverage-modal");
+  const schedMsg = container.querySelector("#sched-msg");
+  const draftMsg = container.querySelector("#draft-msg");
   container.querySelector("#btn-ver-cobertura")?.addEventListener("click", () => modal?.classList.remove("hidden"));
   container.querySelector("#btn-cerrar-cobertura")?.addEventListener("click", () => modal?.classList.add("hidden"));
   modal?.addEventListener("click", (e) => { if (e.target === modal) modal.classList.add("hidden"); });
@@ -743,9 +749,8 @@ function renderHorarios(container) {
   });
 
   container.querySelector("#btn-generar")?.addEventListener("click", () => {
-    const msgEl = container.querySelector("#sched-msg");
     if (!appState.staffList?.length) {
-      if (msgEl) msgEl.textContent = "No hay personal cargado para este departamento (revisa areaId en Firestore).";
+      if (schedMsg) schedMsg.textContent = "No hay personal cargado para este departamento (revisa areaId en Firestore).";
       return;
     }
     try {
@@ -763,24 +768,26 @@ function renderHorarios(container) {
       });
       renderHorarios(container);
     } catch (err) {
-      if (msgEl) msgEl.textContent = `Error al generar horario: ${err?.message || err}`;
+      if (schedMsg) schedMsg.textContent = `Error al generar horario: ${err?.message || err}`;
     }
   });
 
   container.querySelector("#btn-save-draft")?.addEventListener("click", async () => {
-    await runUiAction("#draft-msg", container, async () => {
-      const staffId = container.querySelector("#draft-staff").value;
-      const manualDays = {};
-      for (const d of BASE_DIAS) {
-        const v = container.querySelector(`#draft-day-${d}`).value.trim();
-        if (v) manualDays[d] = v;
-      }
-      if (!Object.keys(manualDays).length) return;
-      appState.draftAssignments[staffId] = manualDays;
-      appState.editingDraftStaffId = "";
+    const staffId = container.querySelector("#draft-staff").value;
+    const manualDays = {};
+    for (const d of BASE_DIAS) {
+      const v = container.querySelector(`#draft-day-${d}`).value.trim();
+      if (v) manualDays[d] = v;
+    }
+    if (!Object.keys(manualDays).length) return;
+    appState.draftAssignments[staffId] = manualDays;
+    appState.editingDraftStaffId = "";
+    try {
       await persistPrefs({ draftAssignments: appState.draftAssignments });
       renderHorarios(container);
-    }, "Borrador guardado.");
+    } catch (err) {
+      if (draftMsg) draftMsg.textContent = `Error al guardar borrador: ${err.code || err.message}`;
+    }
   });
 
   container.querySelector("#btn-cancel-draft")?.addEventListener("click", () => {
@@ -798,32 +805,36 @@ function renderHorarios(container) {
   container.querySelectorAll("button[data-rm-draft]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!confirm("¿Eliminar este borrador de Firebase?")) return;
-      await runUiAction("#draft-msg", container, async () => {
-        delete appState.draftAssignments[btn.dataset.rmDraft];
-        if (appState.editingDraftStaffId === btn.dataset.rmDraft) appState.editingDraftStaffId = "";
+      delete appState.draftAssignments[btn.dataset.rmDraft];
+      if (appState.editingDraftStaffId === btn.dataset.rmDraft) appState.editingDraftStaffId = "";
+      try {
         await persistPrefs({ draftAssignments: appState.draftAssignments });
         renderHorarios(container);
-      }, "Borrador eliminado.");
+      } catch (err) {
+        if (draftMsg) draftMsg.textContent = `Error al eliminar borrador: ${err.code || err.message}`;
+      }
     });
   });
 
   container.querySelector("#btn-clear-draft")?.addEventListener("click", async () => {
     if (!confirm("¿Borrar todos los borradores guardados en Firebase?")) return;
-    await runUiAction("#draft-msg", container, async () => {
-      appState.draftAssignments = {};
-      appState.editingDraftStaffId = "";
+    appState.draftAssignments = {};
+    appState.editingDraftStaffId = "";
+    try {
       await persistPrefs({ draftAssignments: {} });
       renderHorarios(container);
-    }, "Borradores eliminados.");
+    } catch (err) {
+      if (draftMsg) draftMsg.textContent = `Error al borrar borradores: ${err.code || err.message}`;
+    }
   });
 
   container.querySelector("#btn-guardar-sched")?.addEventListener("click", async () => {
-    await runUiAction("#sched-msg", container, async () => {
-      const savedId = await saveGeneratedSchedule({ semanaId: appState.meta.numSemana || appState.weekStartIso, areaId: appState.areaId, meta: appState.meta, ...appState.ultimoResultado });
-      if (savedId && !appState.historialHorarios.some((h) => h.id === savedId)) {
-        appState.historialHorarios.unshift({ id: savedId, semanaId: appState.meta.numSemana || appState.weekStartIso, meta: { ...appState.meta }, ...appState.ultimoResultado });
-      }
-    }, "Guardado en Firebase.");
+    try {
+      await saveGeneratedSchedule({ semanaId: appState.meta.numSemana || appState.weekStartIso, areaId: appState.areaId, meta: appState.meta, ...appState.ultimoResultado });
+      if (schedMsg) schedMsg.textContent = "Guardado en Firebase.";
+    } catch (err) {
+      if (schedMsg) schedMsg.textContent = `Error al guardar horario: ${err.code || err.message}`;
+    }
   });
 
   container.querySelectorAll("button[data-load-sched]").forEach((btn) => btn.addEventListener("click", () => {
@@ -834,13 +845,12 @@ function renderHorarios(container) {
   }));
 
   container.querySelectorAll("button[data-del-sched]").forEach((btn) => btn.addEventListener("click", async () => {
-    const id = btn.dataset.delSched;
     if (!confirm("¿Eliminar este horario?")) return;
-    await runUiAction("#sched-msg", container, async () => {
-      await deleteSavedSchedule(id);
-      appState.historialHorarios = appState.historialHorarios.filter((h) => h.id !== id);
-      renderHorarios(container);
-    }, "Horario eliminado.");
+    try {
+      await deleteSavedSchedule(btn.dataset.delSched);
+    } catch (err) {
+      if (schedMsg) schedMsg.textContent = `Error al eliminar horario: ${err.code || err.message}`;
+    }
   }));
 }
 
