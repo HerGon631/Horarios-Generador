@@ -55,14 +55,16 @@ export function isAreaAuthorized(profile = {}, areaId) {
 }
 
 async function resolveGestorKey(areaId) {
-  try {
-    const snap = await getDoc(doc(db, "config", "auth_keys"));
-    if (snap.exists()) {
-      const data = snap.data() || {};
-      if (data.byArea && data.byArea[areaId]) return String(data.byArea[areaId]);
-      if (data.gestorKey) return String(data.gestorKey);
-    }
-  } catch {}
+  for (const docName of ["auth_keys", "auth_key"]) {
+    try {
+      const snap = await getDoc(doc(db, "config", docName));
+      if (snap.exists()) {
+        const data = snap.data() || {};
+        if (data.byArea && data.byArea[areaId]) return String(data.byArea[areaId]);
+        if (data.gestorKey) return String(data.gestorKey);
+      }
+    } catch {}
+  }
   return GESTOR_AUTH_KEY_FALLBACK;
 }
 
