@@ -1,9 +1,70 @@
 const DIAS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
 
+function stripAccentsUpper(str = "") {
+  return String(str || "")
+    .replace(/^\uFEFF/, "")
+    .trim()
+    .toUpperCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+function splitCSVLine(line = "", sep = ",") {
+  const out = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === sep && !inQuotes) {
+      out.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function normalizeDayColumn(header = "") {
+  const h = stripAccentsUpper(header).replace(/[^A-Z0-9]/g, "");
+  if (h === "MIE" || h.startsWith("MIER")) return "MIERCOLES";
+  if (h === "JUE" || h.startsWith("JUEV")) return "JUEVES";
+  if (h === "VIE" || h.startsWith("VIER")) return "VIERNES";
+  if (h === "SAB" || h.startsWith("SABA")) return "SABADO";
+  if (h === "DOM" || h.startsWith("DOMI")) return "DOMINGO";
+  if (h === "LUN" || h.startsWith("LUNE")) return "LUNES";
+  if (h === "MAR" || h.startsWith("MART")) return "MARTES";
+  return "";
+}
+
+function normalizeShiftCell(raw = "") {
+  const cleaned = String(raw || "")
+    .replace(/^\uFEFF/, "")
+    .trim()
+    .replace(/[–—−]/g, "-")
+    .replace(/\s+/g, "");
+  if (!cleaned) return "OFF";
+  const upper = stripAccentsUpper(cleaned);
+  if (["OFF", "DESCANSO", "DESC", "LIBRE", "NA", "N/A", "-"].includes(upper)) {
+    return "OFF";
+  }
+  const m = cleaned.match(/^(\d{1,2}:\d{2})-(\d{1,2}:\d{2})$/);
+  if (m) {
+    return `${m[1].padStart(5, "0")}-${m[2].padStart(5, "0")}`;
+  }
+  return cleaned;
+}
+
 export function normalizeShiftText(raw = "") {
-  const s = String(raw || "").trim().toUpperCase();
-  if (!s || s === "OFF" || s === "DESCANSO" || s === "DESC") return "OFF";
-  return s.replace(/\s+/g, "");
+  return normalizeShiftCell(raw);
 }
 
 export function getTotalHours(shiftStr = "") {
@@ -47,24 +108,50 @@ export function buildDefaultTemplates46h() {
 }
 
 export function parseTemplatesCSV(csvText = "") {
-  const lines = csvText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = String(csvText || "")
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\uFEFF/, "").trim())
+    .filter(Boolean);
   if (lines.length < 2) return [];
-  const sep = lines[0].includes(";") ? ";" : ",";
-  const headers = lines[0].split(sep).map((h) => h.replace(/^"|"$/g, "").trim().toUpperCase());
-  const idxId = headers.findIndex((h) => h === "ID" || h.includes("ID"));
-  const idxDesc = headers.findIndex((h) => h.includes("DESC"));
 
-  return lines.slice(1).map((line) => {
-    const cols = line.split(sep).map((c) => c.replace(/^"|"$/g, "").trim());
-    const dias = {};
-    for (const d of DIAS) {
-      const pos = headers.findIndex((h) => h.startsWith(d.slice(0, 3)));
-      dias[d] = pos >= 0 && cols[pos] ? cols[pos] : "OFF";
+  const headerLine = lines[0];
+  const commaCount = splitCSVLine(headerLine, ",").length;
+  const semiCount = splitCSVLine(headerLine, ";").length;
+  const sep = semiCount > commaCount ? ";" : ",";
+
+  const rawHeaders = splitCSVLine(headerLine, sep);
+  const normHeaders = rawHeaders.map((h) => stripAccentsUpper(h));
+
+  const idxId = normHeaders.findIndex((h) => h === "ID" || h === "ID_HORARIO" || h.includes("ID"));
+  const idxDesc = normHeaders.findIndex((h) => h.includes("DESC") || h.includes("TURNO") || h.includes("AREA"));
+
+  const dayColIndex = {};
+  rawHeaders.forEach((h, idx) => {
+    if (idx === idxId || idx === idxDesc) return;
+    const dayKey = normalizeDayColumn(h);
+    if (dayKey && !(dayKey in dayColIndex)) {
+      dayColIndex[dayKey] = idx;
     }
-    return {
-      id: cols[idxId >= 0 ? idxId : 0] || "ID-SIN",
-      descripcion: idxDesc >= 0 ? cols[idxDesc] || "" : "",
-      dias
-    };
-  }).filter((t) => t.id);
+  });
+
+  return lines
+    .slice(1)
+    .map((line) => {
+      const cols = splitCSVLine(line, sep);
+      const id = (cols[idxId >= 0 ? idxId : 0] || "").trim();
+      if (!id) return null;
+
+      const dias = {};
+      for (const d of DIAS) {
+        const colIdx = dayColIndex[d];
+        dias[d] = colIdx !== undefined ? normalizeShiftCell(cols[colIdx]) : "OFF";
+      }
+
+      return {
+        id,
+        descripcion: idxDesc >= 0 ? (cols[idxDesc] || "").trim() : "",
+        dias
+      };
+    })
+    .filter(Boolean);
 }
