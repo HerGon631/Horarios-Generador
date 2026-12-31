@@ -12,20 +12,27 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { db } from "./firebase-config.js";
 
-function stripUndefined(obj = {}) {
-  return Object.fromEntries(
-    Object.entries(obj).filter(([, v]) => v !== undefined)
-  );
-}
-
-export function subscribeAreaData({ areaId, onStaff, onTemplates, onRules, onSchedules, onIncidencias }) {
+export function subscribeAreaData({
+  areaId,
+  onStaff,
+  onTemplates,
+  onRules,
+  onSchedules,
+  onIncidencias,
+  onError
+}) {
   const unsubs = [];
   const sub = (colName, cb) => {
     const q = query(collection(db, colName), where("areaId", "==", areaId));
     unsubs.push(
-      onSnapshot(q, (snap) => {
-        cb(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      })
+      onSnapshot(
+        q,
+        (snap) => cb(snap.docs.map((d) => ({ id: d.id, docId: d.id, ...d.data() }))),
+        (err) => {
+          console.error(`[firestore-sync] ${colName}:`, err);
+          onError?.(colName, err);
+        }
+      )
     );
   };
 
@@ -38,40 +45,41 @@ export function subscribeAreaData({ areaId, onStaff, onTemplates, onRules, onSch
   return () => unsubs.forEach((u) => u());
 }
 
-export function subscribeUserPreferences(uid, onPrefs) {
+export function subscribeUserPreferences(uid, onPrefs, onError) {
   if (!uid) return () => {};
-  return onSnapshot(doc(db, "user_preferences", uid), (snap) => {
-    onPrefs(
-      snap.exists()
-        ? snap.data()
-        : { draftAssignments: {}, distributionRules: {}, yellowMaxConfig: { maxPerDay: 0, tolerance: 1 } }
-    );
-  });
+  return onSnapshot(
+    doc(db, "user_preferences", uid),
+    (snap) => {
+      onPrefs(
+        snap.exists()
+          ? snap.data()
+          : { draftAssignments: {}, distributionRules: {}, yellowMaxConfig: { maxPerDay: 0, tolerance: 1 } }
+      );
+    },
+    (err) => {
+      console.error("[firestore-sync] user_preferences:", err);
+      onError?.("user_preferences", err);
+    }
+  );
 }
 
 export async function saveUserPreferences(uid, areaId, patch) {
   if (!uid) return;
-  const cleanPatch = stripUndefined(patch);
   await setDoc(
     doc(db, "user_preferences", uid),
-    { uid, areaId, ...cleanPatch, updatedAt: serverTimestamp() },
+    { uid, areaId, ...patch, updatedAt: serverTimestamp() },
     { merge: true }
   );
 }
 
 export async function saveStaffMember(data) {
-  const clean = stripUndefined(data);
-  const { id, ...rest } = clean;
-  const payload = { ...rest, updatedAt: serverTimestamp() };
-
-  if (id) {
-    await setDoc(doc(db, "staff", id), payload, { merge: true });
+  const payload = { ...data, updatedAt: serverTimestamp() };
+  if (data.id) {
+    const { id, ...rest } = payload;
+    await setDoc(doc(db, "staff", id), rest, { merge: true });
     return id;
   }
-  const ref = await addDoc(collection(db, "staff"), {
-    ...payload,
-    createdAt: serverTimestamp()
-  });
+  const ref = await addDoc(collection(db, "staff"), { ...payload, createdAt: serverTimestamp() });
   return ref.id;
 }
 
@@ -81,14 +89,14 @@ export async function deleteStaffMember(id) {
 
 export async function saveTemplate(areaId, tpl) {
   const docId = tpl.docId || `${areaId}_${tpl.id}`.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const payload = stripUndefined({
+  const payload = {
     areaId,
     id: tpl.id,
     descripcion: tpl.descripcion || "",
     colorOverride: tpl.colorOverride || "",
     dias: tpl.dias || {},
     updatedAt: serverTimestamp()
-  });
+  };
   await setDoc(doc(db, "schedule_templates", docId), payload, { merge: true });
   return docId;
 }
@@ -98,18 +106,13 @@ export async function deleteTemplate(docId) {
 }
 
 export async function saveRule(data) {
-  const clean = stripUndefined(data);
-  const { id, ...rest } = clean;
-  const payload = { ...rest, updatedAt: serverTimestamp() };
-
-  if (id) {
-    await setDoc(doc(db, "rules", id), payload, { merge: true });
+  const payload = { ...data, updatedAt: serverTimestamp() };
+  if (data.id) {
+    const { id, ...rest } = payload;
+    await setDoc(doc(db, "rules", id), rest, { merge: true });
     return id;
   }
-  const ref = await addDoc(collection(db, "rules"), {
-    ...payload,
-    createdAt: serverTimestamp()
-  });
+  const ref = await addDoc(collection(db, "rules"), { ...payload, createdAt: serverTimestamp() });
   return ref.id;
 }
 
@@ -118,25 +121,22 @@ export async function deleteRule(id) {
 }
 
 export async function createIncidenciaDoc(data) {
-  const clean = stripUndefined(data);
   const ref = await addDoc(collection(db, "incidencias"), {
-    ...clean,
+    ...data,
     createdAt: serverTimestamp()
   });
   return ref.id;
 }
 
 export async function updateIncidencia(id, patch) {
-  const cleanPatch = stripUndefined(patch);
-  await updateDoc(doc(db, "incidencias", id), { ...cleanPatch, updatedAt: serverTimestamp() });
+  await updateDoc(doc(db, "incidencias", id), { ...patch, updatedAt: serverTimestamp() });
 }
 
 export async function saveGeneratedSchedule(data) {
-  const clean = stripUndefined(data);
-  const docId = `${clean.areaId}_${clean.semanaId}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const docId = `${data.areaId}_${data.semanaId}`.replace(/[^a-zA-Z0-9_-]/g, "_");
   await setDoc(
     doc(db, "schedules", docId),
-    { ...clean, updatedAt: serverTimestamp() },
+    { ...data, updatedAt: serverTimestamp() },
     { merge: true }
   );
   return docId;
