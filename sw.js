@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "pelican-horarios-";
-const RUNTIME_CACHE = `${CACHE_PREFIX}runtime-2027-01-01-05`;
+const RUNTIME_CACHE = `${CACHE_PREFIX}runtime-2027-01-01-06`;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
