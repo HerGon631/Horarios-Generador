@@ -25,8 +25,6 @@ import {
 const BASE_DIAS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
 const PICO_LAPSOS = ["06-09", "09-12", "12-15", "15-18", "18-21", "21-23"];
 
-let prefsBusy = false;
-
 function defaultSalesWeek() {
   return BASE_DIAS.map((dia) => ({
     dia, importe: 0, unidades: 0, pedidos: 0, ticketPromedio: 0, pesoVenta: 0,
@@ -83,8 +81,10 @@ function getTemplateSemaphoreClass(tpl) {
 
 async function persistPrefsSafe(patch, statusEl) {
   const uid = appState.session?.uid;
-  if (!uid || prefsBusy) return false;
-  prefsBusy = true;
+  if (!uid) {
+    if (statusEl) statusEl.textContent = "Sin sesión activa para guardar en Firebase.";
+    return false;
+  }
   try {
     await saveUserPreferences(uid, appState.areaId, {
       ...patch,
@@ -94,8 +94,6 @@ async function persistPrefsSafe(patch, statusEl) {
   } catch (err) {
     if (statusEl) statusEl.textContent = `Error al guardar en Firebase: ${err.code || err.message}`;
     return false;
-  } finally {
-    prefsBusy = false;
   }
 }
 
@@ -592,7 +590,6 @@ function renderReglas(container) {
   const distMsg = container.querySelector("#dist-msg");
   const tplMsg = container.querySelector("#tpl-msg");
 
-  // Delegación en #dist-table para evitar pérdida de foco en móvil y permitir edición directa
   const distTable = container.querySelector("#dist-table");
   distTable?.addEventListener("change", (e) => {
     const inp = e.target.closest("input[data-dist-qty-day]");
@@ -601,7 +598,7 @@ function renderReglas(container) {
     refreshFooterDay(inp.dataset.distQtyDay);
   });
 
-  distTable?.addEventListener("click", async (e) => {
+  distTable?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-dist-day]");
     if (!btn) return;
     syncDistInputsToState();
@@ -613,7 +610,7 @@ function renderReglas(container) {
     if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
     appState.distributionRules[day][slot] = { ...prev, etiquetas: Array.from(tags) };
     btn.classList.toggle("btn-primary", tags.has(tag));
-    await persistPrefsSafe({
+    persistPrefsSafe({
       distributionRules: appState.distributionRules,
       yellowMaxConfig: appState.yellowMaxConfig,
       distributionRulesVersion: Date.now()
@@ -630,24 +627,21 @@ function renderReglas(container) {
     if (ok && distMsg) distMsg.textContent = "Reglas guardadas en Firebase.";
   });
 
-  container.querySelector("#btn-clear-dist").addEventListener("click", async () => {
+  container.querySelector("#btn-clear-dist").addEventListener("click", () => {
     if (!confirm("¿Limpiar todos los cupos y etiquetas de la distribución semanal?")) return;
     const emptyRules = Object.fromEntries(
       BASE_DIAS.map((d) => [d, Object.fromEntries(slots.map((s) => [s, { cantidad: 0, etiquetas: [] }]))])
     );
     appState.distributionRules = emptyRules;
     appState.yellowMaxConfig = { maxPerDay: 0, tolerance: 1 };
-    const ok = await persistPrefsSafe({
+    renderReglas(container);
+    const msgEl = container.querySelector("#dist-msg");
+    if (msgEl) msgEl.textContent = "Distribución limpiada.";
+    persistPrefsSafe({
       distributionRules: emptyRules,
       yellowMaxConfig: appState.yellowMaxConfig,
       distributionRulesVersion: Date.now()
-    }, distMsg);
-    if (ok) {
-      renderReglas(container);
-      if (container.querySelector("#dist-msg")) {
-        container.querySelector("#dist-msg").textContent = "Distribución limpiada.";
-      }
-    }
+    }, msgEl);
   });
 
   container.querySelector("#tpl-search").addEventListener("input", (e) => { appState.tplFilter = e.target.value; renderReglas(container); });
