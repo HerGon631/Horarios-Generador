@@ -272,6 +272,7 @@ export function generateScheduleProposal({
     }
     const hasManual = Object.keys(manualDays).length > 0;
     const allowedOffDays = 1 + inc.incapacidadDias.size + inc.vacacionesDias.size + inc.solicitudDescanso.size;
+    const defaultOff = normalizeDayKey(emp.defaultOffDay || "");
 
     let elegido = catalog[0];
     if (hasManual) {
@@ -284,13 +285,16 @@ export function generateScheduleProposal({
         const tplDays = getNormalizedTemplateDays(tpl);
         let s = 0;
 
+        // 1) Respetar descanso predeterminado (OFF) y cantidad de descansos
         const tplOffCount = countTemplateOffDays(tpl);
-        if (tplOffCount > allowedOffDays) {
-          s -= (tplOffCount - allowedOffDays) * 420;
-        } else if (tplOffCount === allowedOffDays) {
-          s += 140;
+        if (defaultOff) {
+          if (normalizeShiftText(tplDays[defaultOff]) === "OFF") s += 420;
+          else s -= 260;
         }
+        if (tplOffCount > allowedOffDays) s -= (tplOffCount - allowedOffDays) * 320;
+        else if (tplOffCount === allowedOffDays) s += 160;
 
+        // 2) Reglas de distribución por slot y etiqueta
         for (const wd of days) {
           const slot = getShiftStartSlot(tplDays[wd.key]);
           if (!slot) continue;
@@ -303,28 +307,26 @@ export function generateScheduleProposal({
           const allowedTags = Array.isArray(cfg?.etiquetas) ? cfg.etiquetas : [];
           const tagOk = !allowedTags.length || allowedTags.includes(emp.etiqueta);
 
-          if (cur === 0) s += 500;
+          if (cur === 0) s += 480;
           else if (cur < req) s += 260 * (req - cur);
-          else if (cur < req + DIST_MARGIN) s += 25;
-          else s -= 110;
+          else if (cur < req + DIST_MARGIN) s += 30;
+          else s -= 130;
 
           if (emp.etiqueta === "Administrativo" && adminCur === 0) s += 220;
-          if (tagOk) s += 65;
-          else s -= 80;
+          if (tagOk) s += 80;
+          else s -= 90;
         }
 
-        const offMatches = days.filter((wd) => {
-          const sh = normalizeShiftText(tplDays[wd.key] || "OFF");
-          return sh === "OFF" && normalizeDayKey(emp.defaultOffDay) === wd.key;
-        }).length;
-        s += offMatches * 110;
-        if (usedIds.has(tpl.id)) s -= 45;
-        s += ((i * 13 + empIdx * 7 + seed * 19) % 17);
-
+        // 3) Carga de ventas diaria (si hay datos cargados)
         for (const wd of days) {
           const sh = normalizeShiftText(tplDays[wd.key] || "OFF");
-          if (sh !== "OFF") s += (Number(workloadByDay[wd.key] || 0) * 0.2) + getTotalHours(sh) * 0.5;
+          const load = Number(workloadByDay[wd.key] || 0);
+          if (sh !== "OFF") s += load * 1.4 + getTotalHours(sh) * 0.4;
+          else if (load > 16) s -= load * 0.8;
         }
+
+        if (usedIds.has(tpl.id)) s -= 35;
+        s += ((i * 13 + empIdx * 7 + seed * 19) % 13);
 
         if (s > bestScore) { bestScore = s; elegido = tpl; }
       }
@@ -335,10 +337,16 @@ export function generateScheduleProposal({
     return { emp, inc, manualDays, hasManual, tpl: elegido };
   });
 
-  // Pase de balanceo: prioriza cubrir días en 0 y evitar OFF extra
+  // Pase de balanceo suave: solo corrige días totalmente vacíos sin romper borradores ni OFF predeterminados
   for (const row of rows) {
     if (row.hasManual) continue;
+    const defaultOff = normalizeDayKey(row.emp.defaultOffDay || "");
     const allowedOffDays = 1 + row.inc.incapacidadDias.size + row.inc.vacacionesDias.size + row.inc.solicitudDescanso.size;
+
+    const hasZeroDay = days.some((wd) =>
+      Object.values(countByDaySlot[wd.key] || {}).reduce((a, b) => a + b, 0) === 0
+    );
+    if (!hasZeroDay) continue;
 
     addCounts(row.emp, row.tpl, row.manualDays, false, -1);
     let bestTpl = row.tpl;
@@ -349,35 +357,20 @@ export function generateScheduleProposal({
       addCounts(row.emp, cand, row.manualDays, false, +1);
 
       let zeroDays = 0;
-      let zeroSlots = 0;
       for (const wd of days) {
         const dayTotal = Object.values(countByDaySlot[wd.key] || {}).reduce((a, b) => a + b, 0);
         if (dayTotal === 0) zeroDays += 1;
-        for (const [slot, cfg] of activeSlots) {
-          if (Number(cfg.cantidad || 0) >= 1 && (countByDaySlot[wd.key]?.[slot] || 0) === 0) zeroSlots += 1;
-        }
       }
 
-      const candOff = countTemplateOffDays(cand);
-      const offExcess = Math.max(0, candOff - allowedOffDays);
-      const missingAllowedOff = candOff < allowedOffDays ? (allowedOffDays - candOff) * 25 : 0;
-      const reusePenalty = usedIds.has(cand.id) && cand.id !== row.tpl?.id ? 15 : 0;
-      const invalidDayPenalty = days.reduce((acc, wd) => {
-        const v = normalizeShiftText(candDays[wd.key] || "OFF");
-        return acc + (v === "OFF" && (countByDaySlot[wd.key] && Object.keys(countByDaySlot[wd.key]).length === 0) ? 5 : 0);
-      }, 0);
-
-      const penalty = zeroDays * 5000 + zeroSlots * 400 + offExcess * 120 + missingAllowedOff + reusePenalty + invalidDayPenalty;
+      const offMismatch = defaultOff && normalizeShiftText(candDays[defaultOff]) !== "OFF" ? 250 : 0;
+      const offExcess = Math.max(0, countTemplateOffDays(cand) - allowedOffDays) * 140;
+      const penalty = zeroDays * 1500 + offMismatch + offExcess;
 
       addCounts(row.emp, cand, row.manualDays, false, -1);
-      if (penalty < bestPenalty) {
-        bestPenalty = penalty;
-        bestTpl = cand;
-      }
+      if (penalty < bestPenalty) { bestPenalty = penalty; bestTpl = cand; }
     }
 
     row.tpl = bestTpl;
-    if (bestTpl?.id) usedIds.add(bestTpl.id);
     addCounts(row.emp, row.tpl, row.manualDays, false, +1);
   }
 
