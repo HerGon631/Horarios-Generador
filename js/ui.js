@@ -536,7 +536,7 @@ function renderReglas(container) {
               ${BASE_DIAS.map((day) => {
                 const t = totalsByDay[day] || 0;
                 const over = t > activeStaffCount;
-                return `<td style="text-align:center;${over ? "background:#fde8e8;color:#c62828;font-weight:700;" : "font-weight:700;"}">${t} / ${activeStaffCount}</td>`;
+                return `<td data-foot-day="${day}" style="text-align:center;${over ? "background:#fde8e8;color:#c62828;font-weight:700;" : "font-weight:700;"}">${t} / ${activeStaffCount}</td>`;
               }).join("")}
             </tr>
           </tfoot>
@@ -550,13 +550,13 @@ function renderReglas(container) {
     </section>`;
 
   const syncDistInputsToState = () => {
-    const next = normalizeDistributionRules(appState.distributionRules);
+    const next = Object.fromEntries(BASE_DIAS.map((d) => [d, {}]));
     container.querySelectorAll("input[data-dist-qty-day]").forEach((inp) => {
       const day = inp.dataset.distQtyDay;
       const slot = inp.dataset.distQtySlot;
       const qty = Math.max(0, Number(inp.value) || 0);
-      const prev = next[day]?.[slot] || { cantidad: 0, etiquetas: [] };
-      next[day][slot] = { ...prev, cantidad: qty };
+      const prevTags = appState.distributionRules?.[day]?.[slot]?.etiquetas || [];
+      next[day][slot] = { cantidad: qty, etiquetas: [...prevTags] };
     });
     appState.distributionRules = next;
     const maxVal = Math.max(0, Number(container.querySelector("#yellow-max-input")?.value) || 0);
@@ -566,7 +566,23 @@ function renderReglas(container) {
   const distMsg = container.querySelector("#dist-msg");
   const tplMsg = container.querySelector("#tpl-msg");
 
-  container.querySelectorAll("button[data-dist-slot]").forEach((btn) => {
+  container.querySelectorAll("input[data-dist-qty-day]").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      syncDistInputsToState();
+      const day = inp.dataset.distQtyDay;
+      const daySum = Object.values(appState.distributionRules[day] || {})
+        .reduce((a, c) => a + (Number(c?.cantidad) || 0), 0);
+      const footCell = container.querySelector(`tfoot td[data-foot-day="${day}"]`);
+      if (footCell) {
+        const over = daySum > activeStaffCount;
+        footCell.textContent = `${daySum} / ${activeStaffCount}`;
+        footCell.style.background = over ? "#fde8e8" : "";
+        footCell.style.color = over ? "#c62828" : "";
+      }
+    });
+  });
+
+  container.querySelectorAll("button[data-dist-day]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       syncDistInputsToState();
       const day = btn.dataset.distDay;
@@ -577,7 +593,11 @@ function renderReglas(container) {
       if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
       appState.distributionRules[day][slot] = { ...prev, etiquetas: Array.from(tags) };
       try {
-        await persistPrefs({ distributionRules: appState.distributionRules, yellowMaxConfig: appState.yellowMaxConfig });
+        await persistPrefs({
+          distributionRules: appState.distributionRules,
+          yellowMaxConfig: appState.yellowMaxConfig,
+          distributionRulesVersion: Date.now()
+        });
         renderReglas(container);
       } catch (err) {
         if (distMsg) distMsg.textContent = `Error al guardar: ${err.code || err.message}`;
@@ -588,20 +608,36 @@ function renderReglas(container) {
   container.querySelector("#btn-save-dist").addEventListener("click", async () => {
     syncDistInputsToState();
     try {
-      await persistPrefs({ distributionRules: appState.distributionRules, yellowMaxConfig: appState.yellowMaxConfig });
-      if (distMsg) distMsg.textContent = "Reglas guardadas en Firebase.";
+      await persistPrefs({
+        distributionRules: appState.distributionRules,
+        yellowMaxConfig: appState.yellowMaxConfig,
+        distributionRulesVersion: Date.now()
+      });
       renderReglas(container);
+      if (container.querySelector("#dist-msg")) {
+        container.querySelector("#dist-msg").textContent = "Reglas guardadas en Firebase.";
+      }
     } catch (err) {
       if (distMsg) distMsg.textContent = `Error al guardar: ${err.code || err.message}`;
     }
   });
 
   container.querySelector("#btn-clear-dist").addEventListener("click", async () => {
-    appState.distributionRules = normalizeDistributionRules({});
+    const emptyRules = Object.fromEntries(
+      BASE_DIAS.map((d) => [d, Object.fromEntries(slots.map((s) => [s, { cantidad: 0, etiquetas: [] }]))])
+    );
+    appState.distributionRules = emptyRules;
     appState.yellowMaxConfig = { maxPerDay: 0, tolerance: 1 };
     try {
-      await persistPrefs({ distributionRules: appState.distributionRules, yellowMaxConfig: appState.yellowMaxConfig });
+      await persistPrefs({
+        distributionRules: emptyRules,
+        yellowMaxConfig: appState.yellowMaxConfig,
+        distributionRulesVersion: Date.now()
+      });
       renderReglas(container);
+      if (container.querySelector("#dist-msg")) {
+        container.querySelector("#dist-msg").textContent = "Distribución limpiada.";
+      }
     } catch (err) {
       if (distMsg) distMsg.textContent = `Error al limpiar: ${err.code || err.message}`;
     }
