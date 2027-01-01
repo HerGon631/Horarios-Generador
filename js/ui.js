@@ -5,6 +5,7 @@ import {
   findBestTemplateForManualDraft,
   computeWorkloadScores,
   extractStartSlots,
+  normalizeDistributionRules,
   ETIQUETA_ORDER,
   buildWeekDays
 } from "./engine.js";
@@ -98,7 +99,7 @@ export const appState = {
   historialHorarios: [],
   draftAssignments: {},
   editingDraftStaffId: "",
-  distributionRules: {},
+  distributionRules: normalizeDistributionRules({}),
   yellowMaxConfig: { maxPerDay: 0, tolerance: 1 },
   generationSeed: 0,
   tplFilter: "",
@@ -427,8 +428,16 @@ function renderReglas(container) {
   const unlockedIdx = appState.editingTplIdx;
   const yellowMax = Number(appState.yellowMaxConfig?.maxPerDay ?? 0);
 
+  const rulesByDay = normalizeDistributionRules(appState.distributionRules);
+  appState.distributionRules = rulesByDay;
+
   const activeStaffCount = appState.staffList.filter((e) => e.activo !== false).length;
-  const totalReqPerDay = Object.values(appState.distributionRules || {}).reduce((acc, cfg) => acc + (Number(cfg?.cantidad) >= 1 ? Number(cfg.cantidad) : 0), 0);
+  const totalsByDay = Object.fromEntries(
+    BASE_DIAS.map((day) => [
+      day,
+      Object.values(rulesByDay[day] || {}).reduce((acc, cfg) => acc + (Number(cfg?.cantidad) >= 1 ? Number(cfg.cantidad) : 0), 0)
+    ])
+  );
 
   container.innerHTML = `
     <section class="card">
@@ -487,30 +496,50 @@ function renderReglas(container) {
     </section>
 
     <section class="card">
-      <h2>Distribución de empleados por horario</h2>
+      <h2>Distribución semanal por horario</h2>
       <p class="muted">
-        Personal activo: <strong>${activeStaffCount}</strong> · Suma de cupos (&ge;1): <strong>${totalReqPerDay}</strong>.
+        Personal activo: <strong>${activeStaffCount}</strong> ·
         Jerarquía fija: <strong>Administrativo &gt; Auxiliar &gt; Apoyo &gt; Capacitación</strong>.
       </p>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Horario (inicio)</th><th>Personas requeridas</th><th>Etiquetas</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Horario</th>
+              ${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}
+            </tr>
+          </thead>
           <tbody>
-            ${slots.map((slot) => {
-              const cfg = appState.distributionRules?.[slot] || { cantidad: 0, etiquetas: [] };
-              const activeTags = Array.isArray(cfg.etiquetas) ? cfg.etiquetas : [];
-              const tagBtns = ETIQUETA_ORDER.map((tag) => {
-                const on = activeTags.includes(tag);
-                return `<button type="button" data-dist-slot="${slot}" data-tag="${tag}" class="${on ? "btn-primary" : ""}" style="padding:3px 7px;font-size:0.78rem;">${tag}</button>`;
-              }).join("");
-              return `
-                <tr>
-                  <td><strong>${slot}</strong></td>
-                  <td><input type="number" min="0" step="1" data-dist-qty="${slot}" value="${cfg.cantidad || 0}" style="width:80px;" /></td>
-                  <td><div style="display:flex;flex-wrap:wrap;gap:4px;">${tagBtns}</div></td>
-                </tr>`;
-            }).join("")}
+            ${slots.map((slot) => `
+              <tr>
+                <td><strong>${slot}</strong></td>
+                ${BASE_DIAS.map((day) => {
+                  const cfg = rulesByDay[day]?.[slot] || { cantidad: 0, etiquetas: [] };
+                  const activeTags = Array.isArray(cfg.etiquetas) ? cfg.etiquetas : [];
+                  const tagBtns = ETIQUETA_ORDER.map((tag) => {
+                    const on = activeTags.includes(tag);
+                    const short = tag.slice(0, 3).toUpperCase();
+                    return `<button type="button" title="${tag}" data-dist-day="${day}" data-dist-slot="${slot}" data-tag="${tag}" class="${on ? "btn-primary" : ""}" style="padding:2px 5px;font-size:0.68rem;">${short}</button>`;
+                  }).join("");
+                  return `
+                    <td style="min-width:118px;vertical-align:top;">
+                      <input type="number" min="0" step="1" data-dist-qty-day="${day}" data-dist-qty-slot="${slot}" value="${cfg.cantidad || 0}" style="width:62px;margin-bottom:4px;padding:4px 6px;" />
+                      <div style="display:flex;flex-wrap:wrap;gap:2px;">${tagBtns}</div>
+                    </td>`;
+                }).join("")}
+              </tr>
+            `).join("")}
           </tbody>
+          <tfoot>
+            <tr>
+              <td><strong>Cupos / día</strong></td>
+              ${BASE_DIAS.map((day) => {
+                const t = totalsByDay[day] || 0;
+                const over = t > activeStaffCount;
+                return `<td style="text-align:center;${over ? "background:#fde8e8;color:#c62828;font-weight:700;" : "font-weight:700;"}">${t} / ${activeStaffCount}</td>`;
+              }).join("")}
+            </tr>
+          </tfoot>
         </table>
       </div>
       <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -521,12 +550,15 @@ function renderReglas(container) {
     </section>`;
 
   const syncDistInputsToState = () => {
-    container.querySelectorAll("input[data-dist-qty]").forEach((inp) => {
-      const slot = inp.dataset.distQty;
-      const qty = Number(inp.value) || 0;
-      const prev = appState.distributionRules[slot] || { cantidad: 0, etiquetas: [] };
-      appState.distributionRules[slot] = { ...prev, cantidad: qty };
+    const next = normalizeDistributionRules(appState.distributionRules);
+    container.querySelectorAll("input[data-dist-qty-day]").forEach((inp) => {
+      const day = inp.dataset.distQtyDay;
+      const slot = inp.dataset.distQtySlot;
+      const qty = Math.max(0, Number(inp.value) || 0);
+      const prev = next[day]?.[slot] || { cantidad: 0, etiquetas: [] };
+      next[day][slot] = { ...prev, cantidad: qty };
     });
+    appState.distributionRules = next;
     const maxVal = Math.max(0, Number(container.querySelector("#yellow-max-input")?.value) || 0);
     appState.yellowMaxConfig = { maxPerDay: maxVal, tolerance: 1 };
   };
@@ -537,12 +569,13 @@ function renderReglas(container) {
   container.querySelectorAll("button[data-dist-slot]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       syncDistInputsToState();
+      const day = btn.dataset.distDay;
       const slot = btn.dataset.distSlot;
       const tag = btn.dataset.tag;
-      const prev = appState.distributionRules[slot] || { cantidad: 0, etiquetas: [] };
+      const prev = appState.distributionRules[day]?.[slot] || { cantidad: 0, etiquetas: [] };
       const tags = new Set(prev.etiquetas || []);
       if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
-      appState.distributionRules[slot] = { ...prev, etiquetas: Array.from(tags) };
+      appState.distributionRules[day][slot] = { ...prev, etiquetas: Array.from(tags) };
       try {
         await persistPrefs({ distributionRules: appState.distributionRules, yellowMaxConfig: appState.yellowMaxConfig });
         renderReglas(container);
@@ -557,16 +590,17 @@ function renderReglas(container) {
     try {
       await persistPrefs({ distributionRules: appState.distributionRules, yellowMaxConfig: appState.yellowMaxConfig });
       if (distMsg) distMsg.textContent = "Reglas guardadas en Firebase.";
+      renderReglas(container);
     } catch (err) {
       if (distMsg) distMsg.textContent = `Error al guardar: ${err.code || err.message}`;
     }
   });
 
   container.querySelector("#btn-clear-dist").addEventListener("click", async () => {
-    appState.distributionRules = {};
+    appState.distributionRules = normalizeDistributionRules({});
     appState.yellowMaxConfig = { maxPerDay: 0, tolerance: 1 };
     try {
-      await persistPrefs({ distributionRules: {}, yellowMaxConfig: appState.yellowMaxConfig });
+      await persistPrefs({ distributionRules: appState.distributionRules, yellowMaxConfig: appState.yellowMaxConfig });
       renderReglas(container);
     } catch (err) {
       if (distMsg) distMsg.textContent = `Error al limpiar: ${err.code || err.message}`;
