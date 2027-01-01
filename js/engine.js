@@ -4,7 +4,7 @@ import { filtrarIncidenciasActivas } from "./incidencias.js";
 export const ETIQUETA_ORDER = ["Administrativo", "Auxiliar", "Apoyo", "Capacitación"];
 const ETIQUETA_RANK = Object.fromEntries(ETIQUETA_ORDER.map((t, i) => [t, ETIQUETA_ORDER.length - i]));
 const DAY_KEYS_BY_JS = ["DOMINGO", "LUNES", "MARTES", "MIERCOLES", "JUEVES", "VIERNES", "SABADO"];
-const ALL_DAYS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
+export const ALL_DAYS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
 const DAY_SHORT_BY_KEY = {
   DOMINGO: "Dom", LUNES: "Lun", MARTES: "Mar", MIERCOLES: "Mié",
   JUEVES: "Jue", VIERNES: "Vie", SABADO: "Sáb"
@@ -24,6 +24,46 @@ function normalizeDayKey(raw = "") {
   if (s.startsWith("LUN")) return "LUNES";
   if (s.startsWith("MAR")) return "MARTES";
   return s;
+}
+
+/**
+ * Normaliza distributionRules a la estructura semanal:
+ * { MIERCOLES: { "06:00": { cantidad: 1, etiquetas: [] }, ... }, ... }
+ * Mantiene compatibilidad si en Firestore todavía existe el formato plano { "06:00": { cantidad, etiquetas } }.
+ */
+export function normalizeDistributionRules(raw = {}) {
+  const out = Object.fromEntries(ALL_DAYS.map((d) => [d, {}]));
+  if (!raw || typeof raw !== "object") return out;
+
+  const isLegacyFlat = Object.keys(raw).some((k) => /^\d{1,2}:\d{2}$/.test(k.trim()));
+  if (isLegacyFlat) {
+    for (const [slotRaw, cfg] of Object.entries(raw)) {
+      if (!cfg || typeof cfg !== "object") continue;
+      const slot = String(slotRaw).trim().padStart(5, "0");
+      const normalized = {
+        cantidad: Math.max(0, Number(cfg.cantidad || 0)),
+        etiquetas: Array.isArray(cfg.etiquetas) ? [...cfg.etiquetas] : []
+      };
+      for (const d of ALL_DAYS) {
+        out[d][slot] = { ...normalized, etiquetas: [...normalized.etiquetas] };
+      }
+    }
+    return out;
+  }
+
+  for (const [dayRaw, slotsObj] of Object.entries(raw)) {
+    const dk = normalizeDayKey(dayRaw);
+    if (!out[dk] || !slotsObj || typeof slotsObj !== "object") continue;
+    for (const [slotRaw, cfg] of Object.entries(slotsObj)) {
+      if (!cfg || typeof cfg !== "object") continue;
+      const slot = String(slotRaw).trim().padStart(5, "0");
+      out[dk][slot] = {
+        cantidad: Math.max(0, Number(cfg.cantidad || 0)),
+        etiquetas: Array.isArray(cfg.etiquetas) ? [...cfg.etiquetas] : []
+      };
+    }
+  }
+  return out;
 }
 
 function getNormalizedTemplateDays(tpl = {}) {
@@ -200,21 +240,24 @@ export function generateScheduleProposal({
   const catalog = templates46h.length ? templates46h : buildDefaultTemplates46h();
   const workloadByDay = computeWorkloadScores(salesWeek);
   const incMap = indexarIncidencias(incidencias, days, staffList);
+  const rulesByDay = normalizeDistributionRules(distributionRules);
 
   const maxYellow = Math.max(0, Number(yellowMaxConfig?.maxPerDay ?? 0));
   const tolerance = Math.max(0, Number(yellowMaxConfig?.tolerance ?? 1));
   const DIST_MARGIN = 1;
 
-  const activeSlots = Object.entries(distributionRules || {})
-    .filter(([, cfg]) => Number(cfg?.cantidad ?? 0) >= 1)
-    .sort(([a], [b]) => a.localeCompare(b));
-
+  const activeSlotsByDay = {};
   const countByDaySlot = {};
   const adminCountByDaySlot = {};
   for (const wd of days) {
+    const dayCfg = rulesByDay[wd.key] || {};
+    const activeEntries = Object.entries(dayCfg)
+      .filter(([, cfg]) => Number(cfg?.cantidad ?? 0) >= 1)
+      .sort(([a], [b]) => a.localeCompare(b));
+    activeSlotsByDay[wd.key] = activeEntries;
     countByDaySlot[wd.key] = {};
     adminCountByDaySlot[wd.key] = {};
-    for (const [slot] of activeSlots) {
+    for (const [slot] of activeEntries) {
       countByDaySlot[wd.key][slot] = 0;
       adminCountByDaySlot[wd.key][slot] = 0;
     }
@@ -294,11 +337,11 @@ export function generateScheduleProposal({
         if (tplOffCount > allowedOffDays) s -= (tplOffCount - allowedOffDays) * 320;
         else if (tplOffCount === allowedOffDays) s += 160;
 
-        // 2) Reglas de distribución por slot y etiqueta
+        // 2) Reglas de distribución semanales (día + horario) y etiqueta
         for (const wd of days) {
           const slot = getShiftStartSlot(tplDays[wd.key]);
           if (!slot) continue;
-          const cfg = distributionRules?.[slot];
+          const cfg = rulesByDay[wd.key]?.[slot];
           const req = Number(cfg?.cantidad || 0);
           if (req < 1) continue;
 
@@ -337,16 +380,17 @@ export function generateScheduleProposal({
     return { emp, inc, manualDays, hasManual, tpl: elegido };
   });
 
-  // Pase de balanceo suave: solo corrige días totalmente vacíos sin romper borradores ni OFF predeterminados
+  // Pase de balanceo suave: solo corrige días con reglas activas en 0 cubiertos sin romper borradores ni OFF predeterminados
   for (const row of rows) {
     if (row.hasManual) continue;
     const defaultOff = normalizeDayKey(row.emp.defaultOffDay || "");
     const allowedOffDays = 1 + row.inc.incapacidadDias.size + row.inc.vacacionesDias.size + row.inc.solicitudDescanso.size;
 
-    const hasZeroDay = days.some((wd) =>
+    const hasZeroRequiredDay = days.some((wd) =>
+      activeSlotsByDay[wd.key].length > 0 &&
       Object.values(countByDaySlot[wd.key] || {}).reduce((a, b) => a + b, 0) === 0
     );
-    if (!hasZeroDay) continue;
+    if (!hasZeroRequiredDay) continue;
 
     addCounts(row.emp, row.tpl, row.manualDays, false, -1);
     let bestTpl = row.tpl;
@@ -358,6 +402,7 @@ export function generateScheduleProposal({
 
       let zeroDays = 0;
       for (const wd of days) {
+        if (!activeSlotsByDay[wd.key].length) continue;
         const dayTotal = Object.values(countByDaySlot[wd.key] || {}).reduce((a, b) => a + b, 0);
         if (dayTotal === 0) zeroDays += 1;
       }
@@ -402,7 +447,7 @@ export function generateScheduleProposal({
   for (const wd of days) {
     const cap = capacityByDay[wd.key];
     warnings.push(`Capacidad ${wd.label}: ${cap.available} disp. (${cap.active} activos - ${cap.off} OFF/inc) · cubiertos ${coberturaPorDia[wd.key]}.`);
-    for (const [slot, cfg] of activeSlots) {
+    for (const [slot, cfg] of activeSlotsByDay[wd.key]) {
       const req = Number(cfg.cantidad || 0);
       const cur = countByDaySlot[wd.key]?.[slot] || 0;
       const adm = adminCountByDaySlot[wd.key]?.[slot] || 0;
