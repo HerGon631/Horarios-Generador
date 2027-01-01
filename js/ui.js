@@ -25,6 +25,16 @@ import {
 const BASE_DIAS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
 const PICO_LAPSOS = ["06-09", "09-12", "12-15", "15-18", "18-21", "21-23"];
 
+let distClearLockUntil = 0;
+
+export function shouldAcceptRemoteDistPrefs(remotePrefs = {}) {
+  if (Date.now() < distClearLockUntil) {
+    const remoteTs = Number(remotePrefs?.updatedClientAt || 0);
+    return remoteTs >= distClearLockUntil;
+  }
+  return true;
+}
+
 function defaultSalesWeek() {
   return BASE_DIAS.map((dia) => ({
     dia, importe: 0, unidades: 0, pedidos: 0, ticketPromedio: 0, pesoVenta: 0,
@@ -632,6 +642,7 @@ function renderReglas(container) {
     const emptyRules = Object.fromEntries(
       BASE_DIAS.map((d) => [d, Object.fromEntries(slots.map((s) => [s, { cantidad: 0, etiquetas: [] }]))])
     );
+    distClearLockUntil = Date.now() + 3000;
     appState.distributionRules = emptyRules;
     appState.yellowMaxConfig = { maxPerDay: 0, tolerance: 1 };
     renderReglas(container);
