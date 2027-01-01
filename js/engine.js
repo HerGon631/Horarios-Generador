@@ -85,6 +85,11 @@ function countTemplateOffDays(tpl = {}) {
   return ALL_DAYS.reduce((acc, d) => acc + (normalizeShiftText(daysMap[d]) === "OFF" ? 1 : 0), 0);
 }
 
+function respectsDefaultOff(tpl, defaultOff) {
+  if (!defaultOff) return true;
+  return normalizeShiftText(getNormalizedTemplateDays(tpl)[defaultOff]) === "OFF";
+}
+
 export function buildWeekDays(startDateIso) {
   const base = startDateIso ? new Date(`${startDateIso}T12:00:00`) : new Date();
   const days = [];
@@ -306,7 +311,7 @@ export function generateScheduleProposal({
   const warnings = [];
   const idUsageCount = new Map();
 
-  // Paso 0: Detección previa de IDs candidatos por colaborador
+  // Paso 0: Detección previa de IDs candidatos por colaborador (regla dura de OFF fijo)
   const candidatePoolByEmp = new Map();
   for (const emp of rotatedStaff) {
     const inc = incMap.get(emp.id) || {
@@ -325,12 +330,17 @@ export function generateScheduleProposal({
       }
     }
 
-    const strictOff = catalog.filter((t) => !defaultOff || normalizeShiftText(getNormalizedTemplateDays(t)[defaultOff]) === "OFF");
+    const strictOff = catalog.filter((t) => respectsDefaultOff(t, defaultOff));
     const pool = strictOff.length ? strictOff : catalog;
+    if (defaultOff && !strictOff.length) {
+      warnings.push(`Aviso OFF: no hay IDs con OFF en ${defaultOff} para ${emp.nombre}; se usa catálogo completo.`);
+    }
+
     candidatePoolByEmp.set(emp.id, {
       emp, inc, defaultOff, allowedOffDays,
       hasManual: Object.keys(manualDays).length > 0,
       manualDays,
+      strictOff,
       pool
     });
   }
@@ -356,7 +366,7 @@ export function generateScheduleProposal({
   for (let empIdx = 0; empIdx < rotatedStaff.length; empIdx++) {
     const info = candidatePoolByEmp.get(rotatedStaff[empIdx].id);
     if (info.hasManual) {
-      const elegido = findBestTemplateForManualDraft(info.manualDays, catalog);
+      const elegido = findBestTemplateForManualDraft(info.manualDays, info.pool);
       addCounts(info.emp, elegido, +1);
       warnings.push(`${info.emp.nombre}: borrador mapeado a plantilla ID ${elegido?.id || "SIN_ID"}.`);
       rows.push({ ...info, empIdx, tpl: elegido });
@@ -377,8 +387,8 @@ export function generateScheduleProposal({
 
       const tplOffCount = countTemplateOffDays(tpl);
       if (defaultOff) {
-        if (normalizeShiftText(tplDays[defaultOff]) === "OFF") s += 420;
-        else s -= 260;
+        if (respectsDefaultOff(tpl, defaultOff)) s += 500;
+        else s -= 1000;
       }
       if (tplOffCount > allowedOffDays) s -= (tplOffCount - allowedOffDays) * 320;
       else if (tplOffCount === allowedOffDays) s += 160;
@@ -423,7 +433,6 @@ export function generateScheduleProposal({
     rows.push({ ...info, tpl: elegido });
   }
 
-  // Auditoría de anomalías por día/bloque + Rescate (1. swap, 2. reuso ID, 3. flexibilizar etiqueta)
   const computeAnomalyPenalty = (flexTag = false) => {
     let pen = 0;
     for (const wd of days) {
@@ -440,16 +449,14 @@ export function generateScheduleProposal({
     return pen;
   };
 
-  // Rescate 1: Swaps entre colaboradores no manuales respetando su OFF
+  // Rescate 1: Swaps entre colaboradores respetando OFF fijo
   for (let i = 0; i < rows.length; i++) {
     if (rows[i].hasManual || computeAnomalyPenalty(false) === 0) break;
     for (let j = i + 1; j < rows.length; j++) {
       if (rows[j].hasManual) continue;
       const a = rows[i], b = rows[j];
-      const aDays = getNormalizedTemplateDays(b.tpl);
-      const bDays = getNormalizedTemplateDays(a.tpl);
-      if (a.defaultOff && normalizeShiftText(aDays[a.defaultOff]) !== "OFF") continue;
-      if (b.defaultOff && normalizeShiftText(bDays[b.defaultOff]) !== "OFF") continue;
+      if (!respectsDefaultOff(b.tpl, a.defaultOff)) continue;
+      if (!respectsDefaultOff(a.tpl, b.defaultOff)) continue;
 
       const before = computeAnomalyPenalty(false);
       addCounts(a.emp, a.tpl, -1);
@@ -460,7 +467,7 @@ export function generateScheduleProposal({
 
       if (after < before) {
         const tmp = a.tpl; a.tpl = b.tpl; b.tpl = tmp;
-        warnings.push(`Rescate (swap): intercambiados IDs de ${a.emp.nombre} y ${b.emp.nombre} para cubrir anomalías.`);
+        warnings.push(`Rescate (swap): intercambiados IDs de ${a.emp.nombre} y ${b.emp.nombre} respetando OFF.`);
       } else {
         addCounts(a.emp, b.tpl, -1);
         addCounts(b.emp, a.tpl, -1);
@@ -470,23 +477,22 @@ export function generateScheduleProposal({
     }
   }
 
-  // Rescate 2 & 3: Buscar cualquier ID del catálogo (incluso repitiendo ID o flexibilizando etiqueta)
+  // Rescate 2 & 3: Buscar ID alternativo SOLO dentro de su pool con OFF fijo (salvo catálogo vacío para ese OFF)
   for (const row of rows) {
     if (row.hasManual) continue;
     const beforeRow = computeAnomalyPenalty(false);
     if (beforeRow === 0) continue;
 
+    const searchPool = row.strictOff.length ? row.strictOff : catalog;
     addCounts(row.emp, row.tpl, -1);
     let bestTpl = row.tpl;
     let bestPen = beforeRow;
     let usedFlex = false;
 
-    for (const cand of catalog) {
-      const candDays = getNormalizedTemplateDays(cand);
-      const offPenalty = row.defaultOff && normalizeShiftText(candDays[row.defaultOff]) !== "OFF" ? 600 : 0;
+    for (const cand of searchPool) {
       addCounts(row.emp, cand, +1);
-      const penStrict = computeAnomalyPenalty(false) + offPenalty;
-      const penFlex = computeAnomalyPenalty(true) + offPenalty + 250;
+      const penStrict = computeAnomalyPenalty(false);
+      const penFlex = computeAnomalyPenalty(true) + 250;
       addCounts(row.emp, cand, -1);
 
       if (penStrict < bestPen) { bestPen = penStrict; bestTpl = cand; usedFlex = false; }
@@ -498,8 +504,8 @@ export function generateScheduleProposal({
     if (bestTpl !== catalog[0] && bestPen < beforeRow) {
       warnings.push(
         usedFlex
-          ? `Rescate (etiqueta flexible): ${row.emp.nombre} asignado a ID ${bestTpl.id} para cubrir anomalía.`
-          : `Rescate (ID alternativo): ${row.emp.nombre} asignado a ID ${bestTpl.id} para cubrir anomalía.`
+          ? `Rescate (etiqueta flexible): ${row.emp.nombre} asignado a ID ${bestTpl.id} respetando OFF.`
+          : `Rescate (ID alternativo): ${row.emp.nombre} asignado a ID ${bestTpl.id} respetando OFF.`
       );
     }
   }
