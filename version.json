@@ -1,3 +1,18 @@
 {
-  "build": "2026-12-30-18"
+  "app": "PelicanHorarios",
+  "build": "2027-01-01-03",
+  "version": "1.1.2-dist-fix",
+  "updatedAt": "2027-01-01T13:05:00-06:00",
+  "swCache": "pelican-horarios-runtime-2027-01-01-03",
+  "changes": [
+    "Bloqueo de carrera en guardado/limpieza de distribución semanal y user_preferences",
+    "Ajuste de objetivos diarios en engine.js según personal realmente activo/disponible ese día",
+    "Blindaje de botones editar/eliminar en plantillas, borradores, incidencias y reglas"
+  ],
+  "files": [
+    "version.json",
+    "sw.js",
+    "js/engine.js",
+    "js/ui.js"
+  ]
 }
