@@ -1,5 +1,5 @@
 import { parseCSVText, buildTargetWeekSales } from "./csv-mapper.js";
-import { crearSolicitudIncidencia, resolverIncidencia } from "./incidencias.js";
+import { crearSolicitudIncidencia, resolverIncidencia, filtrarIncidenciasActivas } from "./incidencias.js";
 import {
   generateScheduleProposal,
   findBestTemplateForManualDraft,
@@ -9,7 +9,7 @@ import {
   ETIQUETA_ORDER,
   buildWeekDays
 } from "./engine.js";
-import { buildDefaultTemplates46h, parseTemplatesCSV, getTotalHours } from "./templates-46h.js";
+import { buildDefaultTemplates46h, parseTemplatesCSV, getTotalHours, evaluateShiftDuration, normalizeShiftText } from "./templates-46h.js";
 import { buildScheduleDocumentHTML, openSchedulePrintOrPDF, groupByEtiqueta } from "./export.js";
 import {
   saveStaffMember,
@@ -87,6 +87,45 @@ function getTemplateSemaphoreClass(tpl) {
   if (avg < 9) return "tpl-yellow";
   if (avg > 9) return "tpl-red";
   return "";
+}
+
+function buildDaysFromTemplateForStaff(tpl, staffId, days) {
+  const activeInc = filtrarIncidenciasActivas(appState.incidencias || []).filter((i) => i.staffId === staffId);
+  const incDays = new Set();
+  const vacDays = new Set();
+
+  for (const inc of activeInc) {
+    for (const wd of days) {
+      if (wd.iso >= inc.fechaInicio && wd.iso <= (inc.fechaFin || inc.fechaInicio)) {
+        if (inc.tipo === "incapacidad") incDays.add(wd.key);
+        else if (inc.tipo === "vacaciones") vacDays.add(wd.key);
+      }
+    }
+  }
+
+  const out = {};
+  for (const wd of days) {
+    const rawShift = tpl?.dias?.[wd.key] || "OFF";
+    const esOff = normalizeShiftText(rawShift) === "OFF";
+    if (incDays.has(wd.key)) { out[wd.key] = { text: "INC", flag: "neutral" }; continue; }
+    if (vacDays.has(wd.key)) { out[wd.key] = esOff ? { text: "OFF", flag: "off" } : { text: "VAC", flag: "neutral" }; continue; }
+    const ev = evaluateShiftDuration(rawShift, tpl?.descripcion || "");
+    out[wd.key] = { ...ev, colorOverride: tpl?.colorOverride || "" };
+  }
+  return out;
+}
+
+function recalculateCoverageFromAssignments(asignaciones, days) {
+  const coberturaPorDia = Object.fromEntries(days.map((d) => [d.key, 0]));
+  for (const emp of asignaciones || []) {
+    for (const wd of days) {
+      const cell = emp.dias?.[wd.key];
+      if (cell && cell.text !== "OFF" && cell.text !== "INC" && cell.text !== "VAC") {
+        coberturaPorDia[wd.key]++;
+      }
+    }
+  }
+  return coberturaPorDia;
 }
 
 async function persistPrefsSafe(patch, statusEl) {
@@ -736,7 +775,14 @@ function renderHorarios(container) {
       <tbody>${items.map((emp) => `
         <tr>
           <td><strong>${emp.numEmpleado || "-"}</strong></td>
-          <td><strong>${emp.nombre}</strong><br><small class="muted">ID: ${emp.idHorario}</small></td>
+          <td>
+            <strong>${emp.nombre}</strong><br>
+            ${isPelicano
+              ? `<small class="muted">ID: ${emp.idHorario}</small>`
+              : `<select data-override-staff="${emp.staffId}" style="margin-top:4px;max-width:190px;font-size:0.78rem;">
+                  ${catalog.map((tpl) => `<option value="${tpl.id}" ${tpl.id === emp.idHorario ? "selected" : ""}>${tpl.id}</option>`).join("")}
+                </select>`}
+          </td>
           ${days.map((d) => `<td class="shift-cell flag-${emp.dias?.[d.key]?.flag || "off"}">${emp.dias?.[d.key]?.text || "OFF"}</td>`).join("")}
         </tr>`).join("")}
       </tbody>
@@ -822,6 +868,31 @@ function renderHorarios(container) {
   container.querySelector("#btn-ver-cobertura")?.addEventListener("click", () => modal?.classList.remove("hidden"));
   container.querySelector("#btn-cerrar-cobertura")?.addEventListener("click", () => modal?.classList.add("hidden"));
   modal?.addEventListener("click", (e) => { if (e.target === modal) modal.classList.add("hidden"); });
+
+  container.querySelectorAll("select[data-override-staff]").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      const staffId = sel.dataset.overrideStaff;
+      const newTplId = sel.value;
+      const tpl = catalog.find((t) => t.id === newTplId);
+      if (!tpl) return;
+      const item = (appState.ultimoResultado.asignaciones || []).find((a) => a.staffId === staffId);
+      if (!item) return;
+
+      item.idHorario = tpl.id;
+      item.dias = buildDaysFromTemplateForStaff(tpl, staffId, days);
+      appState.ultimoResultado.coberturaPorDia = recalculateCoverageFromAssignments(appState.ultimoResultado.asignaciones, days);
+
+      const empMeta = appState.staffList.find((s) => s.id === staffId);
+      const offDay = empMeta?.defaultOffDay || "";
+      const offOk = !offDay || normalizeShiftText(tpl.dias?.[offDay] || "OFF") === "OFF";
+      appState.ultimoResultado.warnings = [
+        ...(appState.ultimoResultado.warnings || []),
+        `Ajuste manual ID: ${item.nombre} -> ${tpl.id}${offOk ? "" : ` (atención: no tiene OFF en ${offDay})`}.`
+      ];
+      if (schedMsg) schedMsg.textContent = `ID actualizado para ${item.nombre}: ${tpl.id}.`;
+      renderHorarios(container);
+    });
+  });
 
   container.querySelector("#week-start")?.addEventListener("change", (e) => {
     appState.weekStartIso = e.target.value;
