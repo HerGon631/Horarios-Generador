@@ -25,6 +25,8 @@ import {
 const BASE_DIAS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
 const PICO_LAPSOS = ["06-09", "09-12", "12-15", "15-18", "18-21", "21-23"];
 
+let prefsBusy = false;
+
 function defaultSalesWeek() {
   return BASE_DIAS.map((dia) => ({
     dia, importe: 0, unidades: 0, pedidos: 0, ticketPromedio: 0, pesoVenta: 0,
@@ -79,10 +81,22 @@ function getTemplateSemaphoreClass(tpl) {
   return "";
 }
 
-async function persistPrefs(patch) {
+async function persistPrefsSafe(patch, statusEl) {
   const uid = appState.session?.uid;
-  if (!uid) return;
-  await saveUserPreferences(uid, appState.areaId, patch);
+  if (!uid || prefsBusy) return false;
+  prefsBusy = true;
+  try {
+    await saveUserPreferences(uid, appState.areaId, {
+      ...patch,
+      updatedClientAt: Date.now()
+    });
+    return true;
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Error al guardar en Firebase: ${err.code || err.message}`;
+    return false;
+  } finally {
+    prefsBusy = false;
+  }
 }
 
 export const appState = {
@@ -265,8 +279,8 @@ function renderPersonal(container) {
           <td>${inc.fechaInicio}${inc.fechaFin && inc.fechaFin !== inc.fechaInicio ? ` → ${inc.fechaFin}` : ""}</td>
           <td>${inc.detalle || "-"}</td><td>${inc.estado}</td>
           <td>
-            ${showActions && inc.estado === "pendiente" ? `<button data-edit-inc="${inc.id}">Editar</button>` : ""}
-            ${showActions && canManageInc ? `<button data-act="ok" data-id="${inc.id}" data-tipo="${inc.tipo}">${inc.tipo === "incapacidad" ? "Validar" : "Autorizar"}</button>${inc.tipo !== "incapacidad" ? `<button data-act="no" data-id="${inc.id}" data-tipo="${inc.tipo}">Denegar</button>` : ""}` : ""}
+            ${showActions && inc.estado === "pendiente" ? `<button type="button" data-edit-inc="${inc.id}">Editar</button>` : ""}
+            ${showActions && canManageInc ? `<button type="button" data-act="ok" data-id="${inc.id}" data-tipo="${inc.tipo}">${inc.tipo === "incapacidad" ? "Validar" : "Autorizar"}</button>${inc.tipo !== "incapacidad" ? `<button type="button" data-act="no" data-id="${inc.id}" data-tipo="${inc.tipo}">Denegar</button>` : ""}` : ""}
           </td>
         </tr>`).join("") : `<tr><td colspan="6" class="muted">Sin registros</td></tr>`}
       </tbody>
@@ -290,7 +304,7 @@ function renderPersonal(container) {
         <thead><tr><th>N° Empleado</th><th>Nombre</th><th>Puesto</th><th>Etiqueta</th><th>OFF</th><th>Acciones</th></tr></thead>
         <tbody>${appState.staffList.map((s) => `
           <tr><td><strong>${s.numEmpleado || "-"}</strong></td><td>${s.nombre}</td><td>${s.puesto || "-"}</td><td>${s.etiqueta || "Auxiliar"}</td><td>${s.defaultOffDay || "Auto"}</td>
-          <td><button data-edit-staff="${s.id}">Editar</button><button data-del-staff="${s.id}">Eliminar</button></td></tr>`).join("")}
+          <td><button type="button" data-edit-staff="${s.id}">Editar</button><button type="button" data-del-staff="${s.id}">Eliminar</button></td></tr>`).join("")}
         </tbody>
       </table></div>
     </section>`;
@@ -478,8 +492,8 @@ function renderReglas(container) {
                     </select>
                   </td>
                   <td style="white-space:nowrap;">
-                    ${isEditing ? `<button class="btn-primary" data-save-tpl="${realIdx}">Guardar</button><button data-cancel-tpl>Cancelar</button>` : `<button data-edit-tpl="${realIdx}">Editar</button>`}
-                    ${tpl.docId ? `<button data-del-tpl="${docId}">Borrar</button>` : ""}
+                    ${isEditing ? `<button type="button" class="btn-primary" data-save-tpl="${realIdx}">Guardar</button><button type="button" data-cancel-tpl>Cancelar</button>` : `<button type="button" data-edit-tpl="${realIdx}">Editar</button>`}
+                    ${tpl.docId ? `<button type="button" data-del-tpl="${docId}">Borrar</button>` : ""}
                   </td>
                 </tr>`;
             }).join("")}</tbody>
@@ -592,54 +606,47 @@ function renderReglas(container) {
       const tags = new Set(prev.etiquetas || []);
       if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
       appState.distributionRules[day][slot] = { ...prev, etiquetas: Array.from(tags) };
-      try {
-        await persistPrefs({
-          distributionRules: appState.distributionRules,
-          yellowMaxConfig: appState.yellowMaxConfig,
-          distributionRulesVersion: Date.now()
-        });
-        renderReglas(container);
-      } catch (err) {
-        if (distMsg) distMsg.textContent = `Error al guardar: ${err.code || err.message}`;
-      }
+      const ok = await persistPrefsSafe({
+        distributionRules: appState.distributionRules,
+        yellowMaxConfig: appState.yellowMaxConfig,
+        distributionRulesVersion: Date.now()
+      }, distMsg);
+      if (ok) renderReglas(container);
     });
   });
 
   container.querySelector("#btn-save-dist").addEventListener("click", async () => {
     syncDistInputsToState();
-    try {
-      await persistPrefs({
-        distributionRules: appState.distributionRules,
-        yellowMaxConfig: appState.yellowMaxConfig,
-        distributionRulesVersion: Date.now()
-      });
+    const ok = await persistPrefsSafe({
+      distributionRules: appState.distributionRules,
+      yellowMaxConfig: appState.yellowMaxConfig,
+      distributionRulesVersion: Date.now()
+    }, distMsg);
+    if (ok) {
       renderReglas(container);
       if (container.querySelector("#dist-msg")) {
         container.querySelector("#dist-msg").textContent = "Reglas guardadas en Firebase.";
       }
-    } catch (err) {
-      if (distMsg) distMsg.textContent = `Error al guardar: ${err.code || err.message}`;
     }
   });
 
   container.querySelector("#btn-clear-dist").addEventListener("click", async () => {
+    if (!confirm("¿Limpiar todos los cupos y etiquetas de la distribución semanal?")) return;
     const emptyRules = Object.fromEntries(
       BASE_DIAS.map((d) => [d, Object.fromEntries(slots.map((s) => [s, { cantidad: 0, etiquetas: [] }]))])
     );
     appState.distributionRules = emptyRules;
     appState.yellowMaxConfig = { maxPerDay: 0, tolerance: 1 };
-    try {
-      await persistPrefs({
-        distributionRules: emptyRules,
-        yellowMaxConfig: appState.yellowMaxConfig,
-        distributionRulesVersion: Date.now()
-      });
+    const ok = await persistPrefsSafe({
+      distributionRules: emptyRules,
+      yellowMaxConfig: appState.yellowMaxConfig,
+      distributionRulesVersion: Date.now()
+    }, distMsg);
+    if (ok) {
       renderReglas(container);
       if (container.querySelector("#dist-msg")) {
         container.querySelector("#dist-msg").textContent = "Distribución limpiada.";
       }
-    } catch (err) {
-      if (distMsg) distMsg.textContent = `Error al limpiar: ${err.code || err.message}`;
     }
   });
 
@@ -665,7 +672,7 @@ function renderReglas(container) {
     container.querySelectorAll(`input[data-tpl-idx="${idx}"][data-td]`).forEach((inp) => { dias[inp.dataset.td] = inp.value.trim() || "OFF"; });
     try {
       await saveTemplate(appState.areaId, {
-        docId: base.docId || base.id,
+        docId: base.docId || undefined,
         id: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="id"]`).value.trim(),
         descripcion: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="descripcion"]`).value.trim(),
         colorOverride: container.querySelector(`select[data-tpl-idx="${idx}"][data-tf="colorOverride"]`).value,
@@ -790,7 +797,7 @@ function renderHorarios(container) {
     <section class="card">
       <h3>Historial (${appState.historialHorarios.length})</h3>
       <div class="table-wrap"><table class="data-table"><thead><tr><th>Semana</th><th>Rango</th><th>Acciones</th></tr></thead><tbody>${appState.historialHorarios.map((h) => `
-        <tr><td>${h.semanaId}</td><td>${h.meta?.rangoFechas || "-"}</td><td><button data-load-sched="${h.id}">Cargar</button>${isPelicano ? "" : `<button data-del-sched="${h.id}">Eliminar</button>`}</td></tr>`).join("")}</tbody></table></div>
+        <tr><td>${h.semanaId}</td><td>${h.meta?.rangoFechas || "-"}</td><td><button type="button" data-load-sched="${h.id}">Cargar</button>${isPelicano ? "" : `<button type="button" data-del-sched="${h.id}">Eliminar</button>`}</td></tr>`).join("")}</tbody></table></div>
     </section>
     <div id="coverage-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
       <div class="modal-card">
@@ -852,12 +859,8 @@ function renderHorarios(container) {
     if (!Object.keys(manualDays).length) return;
     appState.draftAssignments[staffId] = manualDays;
     appState.editingDraftStaffId = "";
-    try {
-      await persistPrefs({ draftAssignments: appState.draftAssignments });
-      renderHorarios(container);
-    } catch (err) {
-      if (draftMsg) draftMsg.textContent = `Error al guardar borrador: ${err.code || err.message}`;
-    }
+    const ok = await persistPrefsSafe({ draftAssignments: appState.draftAssignments }, draftMsg);
+    if (ok) renderHorarios(container);
   });
 
   container.querySelector("#btn-cancel-draft")?.addEventListener("click", () => {
@@ -877,12 +880,8 @@ function renderHorarios(container) {
       if (!confirm("¿Eliminar este borrador de Firebase?")) return;
       delete appState.draftAssignments[btn.dataset.rmDraft];
       if (appState.editingDraftStaffId === btn.dataset.rmDraft) appState.editingDraftStaffId = "";
-      try {
-        await persistPrefs({ draftAssignments: appState.draftAssignments });
-        renderHorarios(container);
-      } catch (err) {
-        if (draftMsg) draftMsg.textContent = `Error al eliminar borrador: ${err.code || err.message}`;
-      }
+      const ok = await persistPrefsSafe({ draftAssignments: appState.draftAssignments }, draftMsg);
+      if (ok) renderHorarios(container);
     });
   });
 
@@ -890,12 +889,8 @@ function renderHorarios(container) {
     if (!confirm("¿Borrar todos los borradores guardados en Firebase?")) return;
     appState.draftAssignments = {};
     appState.editingDraftStaffId = "";
-    try {
-      await persistPrefs({ draftAssignments: {} });
-      renderHorarios(container);
-    } catch (err) {
-      if (draftMsg) draftMsg.textContent = `Error al borrar borradores: ${err.code || err.message}`;
-    }
+    const ok = await persistPrefsSafe({ draftAssignments: {} }, draftMsg);
+    if (ok) renderHorarios(container);
   });
 
   container.querySelector("#btn-guardar-sched")?.addEventListener("click", async () => {
