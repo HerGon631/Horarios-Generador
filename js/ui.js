@@ -516,7 +516,7 @@ function renderReglas(container) {
         Jerarquía fija: <strong>Administrativo &gt; Auxiliar &gt; Apoyo &gt; Capacitación</strong>.
       </p>
       <div class="table-wrap">
-        <table class="data-table">
+        <table id="dist-table" class="data-table">
           <thead>
             <tr>
               <th>Horario</th>
@@ -537,7 +537,7 @@ function renderReglas(container) {
                   }).join("");
                   return `
                     <td style="min-width:118px;vertical-align:top;">
-                      <input type="number" min="0" step="1" data-dist-qty-day="${day}" data-dist-qty-slot="${slot}" value="${cfg.cantidad || 0}" style="width:62px;margin-bottom:4px;padding:4px 6px;" />
+                      <input type="number" min="0" step="1" inputmode="numeric" data-dist-qty-day="${day}" data-dist-qty-slot="${slot}" value="${cfg.cantidad || 0}" style="width:62px;margin-bottom:4px;padding:4px 6px;" />
                       <div style="display:flex;flex-wrap:wrap;gap:2px;">${tagBtns}</div>
                     </td>`;
                 }).join("")}
@@ -577,42 +577,47 @@ function renderReglas(container) {
     appState.yellowMaxConfig = { maxPerDay: maxVal, tolerance: 1 };
   };
 
+  const refreshFooterDay = (day) => {
+    const daySum = Object.values(appState.distributionRules[day] || {})
+      .reduce((a, c) => a + (Number(c?.cantidad) || 0), 0);
+    const footCell = container.querySelector(`tfoot td[data-foot-day="${day}"]`);
+    if (footCell) {
+      const over = daySum > activeStaffCount;
+      footCell.textContent = `${daySum} / ${activeStaffCount}`;
+      footCell.style.background = over ? "#fde8e8" : "";
+      footCell.style.color = over ? "#c62828" : "";
+    }
+  };
+
   const distMsg = container.querySelector("#dist-msg");
   const tplMsg = container.querySelector("#tpl-msg");
 
-  container.querySelectorAll("input[data-dist-qty-day]").forEach((inp) => {
-    inp.addEventListener("input", () => {
-      syncDistInputsToState();
-      const day = inp.dataset.distQtyDay;
-      const daySum = Object.values(appState.distributionRules[day] || {})
-        .reduce((a, c) => a + (Number(c?.cantidad) || 0), 0);
-      const footCell = container.querySelector(`tfoot td[data-foot-day="${day}"]`);
-      if (footCell) {
-        const over = daySum > activeStaffCount;
-        footCell.textContent = `${daySum} / ${activeStaffCount}`;
-        footCell.style.background = over ? "#fde8e8" : "";
-        footCell.style.color = over ? "#c62828" : "";
-      }
-    });
+  // Delegación en #dist-table para evitar pérdida de foco en móvil y permitir edición directa
+  const distTable = container.querySelector("#dist-table");
+  distTable?.addEventListener("change", (e) => {
+    const inp = e.target.closest("input[data-dist-qty-day]");
+    if (!inp) return;
+    syncDistInputsToState();
+    refreshFooterDay(inp.dataset.distQtyDay);
   });
 
-  container.querySelectorAll("button[data-dist-day]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      syncDistInputsToState();
-      const day = btn.dataset.distDay;
-      const slot = btn.dataset.distSlot;
-      const tag = btn.dataset.tag;
-      const prev = appState.distributionRules[day]?.[slot] || { cantidad: 0, etiquetas: [] };
-      const tags = new Set(prev.etiquetas || []);
-      if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
-      appState.distributionRules[day][slot] = { ...prev, etiquetas: Array.from(tags) };
-      const ok = await persistPrefsSafe({
-        distributionRules: appState.distributionRules,
-        yellowMaxConfig: appState.yellowMaxConfig,
-        distributionRulesVersion: Date.now()
-      }, distMsg);
-      if (ok) renderReglas(container);
-    });
+  distTable?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-dist-day]");
+    if (!btn) return;
+    syncDistInputsToState();
+    const day = btn.dataset.distDay;
+    const slot = btn.dataset.distSlot;
+    const tag = btn.dataset.tag;
+    const prev = appState.distributionRules[day]?.[slot] || { cantidad: 0, etiquetas: [] };
+    const tags = new Set(prev.etiquetas || []);
+    if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
+    appState.distributionRules[day][slot] = { ...prev, etiquetas: Array.from(tags) };
+    btn.classList.toggle("btn-primary", tags.has(tag));
+    await persistPrefsSafe({
+      distributionRules: appState.distributionRules,
+      yellowMaxConfig: appState.yellowMaxConfig,
+      distributionRulesVersion: Date.now()
+    }, distMsg);
   });
 
   container.querySelector("#btn-save-dist").addEventListener("click", async () => {
@@ -622,12 +627,7 @@ function renderReglas(container) {
       yellowMaxConfig: appState.yellowMaxConfig,
       distributionRulesVersion: Date.now()
     }, distMsg);
-    if (ok) {
-      renderReglas(container);
-      if (container.querySelector("#dist-msg")) {
-        container.querySelector("#dist-msg").textContent = "Reglas guardadas en Firebase.";
-      }
-    }
+    if (ok && distMsg) distMsg.textContent = "Reglas guardadas en Firebase.";
   });
 
   container.querySelector("#btn-clear-dist").addEventListener("click", async () => {
