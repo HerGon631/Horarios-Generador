@@ -137,7 +137,8 @@ function toMinutes(hhmm) {
   return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
 }
 
-export function findBestTemplateForManualDraft(manualDays = {}, catalog = [], context = {}) {
+// Similitud pura con el borrador manual para que el ID coincida con lo que muestra la tabla de borradores
+export function findBestTemplateForManualDraft(manualDays = {}, catalog = []) {
   if (!catalog.length) return null;
   const normalizedManual = {};
   for (const [k, v] of Object.entries(manualDays || {})) {
@@ -146,12 +147,6 @@ export function findBestTemplateForManualDraft(manualDays = {}, catalog = [], co
   }
   const entries = Object.entries(normalizedManual);
   if (!entries.length) return catalog[0];
-
-  const days = context.days || ALL_DAYS.map((key) => ({ key }));
-  const defaultOff = normalizeDayKey(context.defaultOffDay || "");
-  const rulesByDay = context.rulesByDay || {};
-  const countByDaySlot = context.countByDaySlot || {};
-  const empEtiqueta = context.etiqueta || "";
 
   let best = catalog[0];
   let bestScore = -Infinity;
@@ -162,31 +157,14 @@ export function findBestTemplateForManualDraft(manualDays = {}, catalog = [], co
     for (const [dayKey, rawVal] of entries) {
       const desired = normalizeShiftText(rawVal);
       const tplVal = normalizeShiftText(tplDays[dayKey] || "OFF");
-      if ((desired === "OFF") === (tplVal === "OFF")) score += 30;
-      if (desired === tplVal) score += 70;
+      if ((desired === "OFF") === (tplVal === "OFF")) score += 40;
+      if (desired === tplVal) score += 100;
       else if (desired !== "OFF" && tplVal !== "OFF") {
         const [dS, dE] = desired.split("-").map(toMinutes);
         const [tS, tE] = tplVal.split("-").map(toMinutes);
-        if (dS !== null && tS !== null) score += Math.max(0, 40 - Math.abs(dS - tS) / 10);
-        if (dE !== null && tE !== null) score += Math.max(0, 20 - Math.abs(dE - tE) / 15);
+        if (dS !== null && tS !== null) score += Math.max(0, 50 - Math.abs(dS - tS) / 10);
+        if (dE !== null && tE !== null) score += Math.max(0, 25 - Math.abs(dE - tE) / 15);
       }
-    }
-
-    if (defaultOff) {
-      score += normalizeShiftText(tplDays[defaultOff]) === "OFF" ? 160 : -140;
-    }
-
-    for (const wd of days) {
-      const slot = getShiftStartSlot(tplDays[wd.key]);
-      if (!slot) continue;
-      const cfg = rulesByDay[wd.key]?.[slot];
-      const req = Number(cfg?.cantidad || 0);
-      if (req < 1) continue;
-      const cur = countByDaySlot[wd.key]?.[slot] || 0;
-      const tags = Array.isArray(cfg?.etiquetas) ? cfg.etiquetas : [];
-      if (cur < req) score += 120;
-      else score -= 60;
-      if (!tags.length || tags.includes(empEtiqueta)) score += 35;
     }
 
     if (score > bestScore) { bestScore = score; best = tpl; }
@@ -235,7 +213,6 @@ function indexarIncidencias(incidencias, weekDays, staffList) {
   return porStaff;
 }
 
-// Siempre usa la plantilla del ID asignado (nunca plasma texto crudo del borrador)
 function buildEvaluatedDays(tpl, inc, days) {
   const tplDays = getNormalizedTemplateDays(tpl);
   const diasEvaluados = {};
@@ -294,7 +271,6 @@ export function generateScheduleProposal({
   const activeSlotsByDay = {};
   const countByDaySlot = {};
   const adminCountByDaySlot = {};
-  const dayTotalByDay = {};
 
   for (const wd of days) {
     const rawDayCfg = rulesByDay[wd.key] || {};
@@ -310,7 +286,6 @@ export function generateScheduleProposal({
     const activeEntries = [];
     countByDaySlot[wd.key] = {};
     adminCountByDaySlot[wd.key] = {};
-    dayTotalByDay[wd.key] = 0;
 
     for (const [slot, cfg] of entries) {
       const scaledQty = scale < 1 ? Math.max(0, Math.round(Number(cfg.cantidad) * scale)) : Number(cfg.cantidad);
@@ -331,11 +306,7 @@ export function generateScheduleProposal({
   const addCounts = (emp, tpl, delta) => {
     const tplDays = getNormalizedTemplateDays(tpl);
     for (const wd of days) {
-      const rawShift = tplDays[wd.key] || "OFF";
-      if (normalizeShiftText(rawShift) !== "OFF") {
-        dayTotalByDay[wd.key] = Math.max(0, dayTotalByDay[wd.key] + delta);
-      }
-      const slot = getShiftStartSlot(rawShift);
+      const slot = getShiftStartSlot(tplDays[wd.key] || "OFF");
       if (!slot || !Object.prototype.hasOwnProperty.call(countByDaySlot[wd.key], slot)) continue;
       countByDaySlot[wd.key][slot] = Math.max(0, countByDaySlot[wd.key][slot] + delta);
       if (emp.etiqueta === "Administrativo") {
@@ -344,7 +315,12 @@ export function generateScheduleProposal({
     }
   };
 
-  const rows = rotatedStaff.map((emp, empIdx) => {
+  // Paso 1: asignar primero borradores con su ID similar exacto y contabilizarlos en cobertura
+  const rows = [];
+  const pending = [];
+
+  for (let empIdx = 0; empIdx < rotatedStaff.length; empIdx++) {
+    const emp = rotatedStaff[empIdx];
     const inc = incMap.get(emp.id) || {
       incapacidadDias: new Set(), vacacionesDias: new Set(), solicitudDescanso: new Set(), extraOffDays: 0
     };
@@ -359,123 +335,78 @@ export function generateScheduleProposal({
         if (nk && String(v || "").trim() !== "") manualDays[nk] = String(v).trim();
       }
     }
-    const hasManual = Object.keys(manualDays).length > 0;
+
+    if (Object.keys(manualDays).length > 0) {
+      const elegido = findBestTemplateForManualDraft(manualDays, catalog);
+      if (elegido?.id) usedIds.add(elegido.id);
+      addCounts(emp, elegido, +1);
+      warnings.push(`${emp.nombre}: borrador mapeado a plantilla ID ${elegido?.id || "SIN_ID"}.`);
+      rows.push({ emp, inc, hasManual: true, tpl: elegido });
+    } else {
+      pending.push({ emp, inc, empIdx });
+    }
+  }
+
+  // Paso 2: asignar el resto respetando distribución semanal, OFF y evitando repetir IDs
+  for (const { emp, inc, empIdx } of pending) {
     const allowedOffDays = 1 + inc.incapacidadDias.size + inc.vacacionesDias.size + inc.solicitudDescanso.size;
     const defaultOff = normalizeDayKey(emp.defaultOffDay || "");
 
     let elegido = catalog[0];
-    if (hasManual) {
-      elegido = findBestTemplateForManualDraft(manualDays, catalog, {
-        days,
-        defaultOffDay: defaultOff,
-        rulesByDay: effectiveRulesByDay,
-        countByDaySlot,
-        etiqueta: emp.etiqueta
-      });
-      warnings.push(`${emp.nombre}: borrador mapeado a plantilla ID ${elegido?.id || "SIN_ID"}.`);
-    } else {
-      let bestScore = -Infinity;
-      for (let i = 0; i < catalog.length; i++) {
-        const tpl = catalog[i];
-        const tplDays = getNormalizedTemplateDays(tpl);
-        let s = 0;
+    let bestScore = -Infinity;
 
-        const tplOffCount = countTemplateOffDays(tpl);
-        if (defaultOff) {
-          if (normalizeShiftText(tplDays[defaultOff]) === "OFF") s += 420;
-          else s -= 260;
-        }
-        if (tplOffCount > allowedOffDays) s -= (tplOffCount - allowedOffDays) * 320;
-        else if (tplOffCount === allowedOffDays) s += 160;
+    for (let i = 0; i < catalog.length; i++) {
+      const tpl = catalog[i];
+      const tplDays = getNormalizedTemplateDays(tpl);
+      let s = 0;
 
-        for (const wd of days) {
-          const slot = getShiftStartSlot(tplDays[wd.key]);
-          if (!slot) continue;
-          const cfg = effectiveRulesByDay[wd.key]?.[slot];
-          const req = Number(cfg?.cantidad || 0);
-          if (req < 1) continue;
-
-          const cur = countByDaySlot[wd.key]?.[slot] || 0;
-          const adminCur = adminCountByDaySlot[wd.key]?.[slot] || 0;
-          const allowedTags = Array.isArray(cfg?.etiquetas) ? cfg.etiquetas : [];
-          const tagOk = !allowedTags.length || allowedTags.includes(emp.etiqueta);
-
-          if (cur === 0) s += 480;
-          else if (cur < req) s += 260 * (req - cur);
-          else if (cur < req + DIST_MARGIN) s += 30;
-          else s -= 130;
-
-          if (emp.etiqueta === "Administrativo" && adminCur === 0) s += 220;
-          if (tagOk) s += 80;
-          else s -= 90;
-
-          const avail = capacityByDay[wd.key]?.available ?? activeStaff.length;
-          if (dayTotalByDay[wd.key] >= avail && normalizeShiftText(tplDays[wd.key]) !== "OFF") {
-            s -= 220;
-          }
-        }
-
-        for (const wd of days) {
-          const sh = normalizeShiftText(tplDays[wd.key] || "OFF");
-          const load = Number(workloadByDay[wd.key] || 0);
-          if (sh !== "OFF") s += load * 1.4 + getTotalHours(sh) * 0.4;
-          else if (load > 16) s -= load * 0.8;
-        }
-
-        if (usedIds.has(tpl.id)) s -= 35;
-        s += ((i * 13 + empIdx * 7 + seed * 19) % 13);
-
-        if (s > bestScore) { bestScore = s; elegido = tpl; }
+      const tplOffCount = countTemplateOffDays(tpl);
+      if (defaultOff) {
+        if (normalizeShiftText(tplDays[defaultOff]) === "OFF") s += 420;
+        else s -= 260;
       }
+      if (tplOffCount > allowedOffDays) s -= (tplOffCount - allowedOffDays) * 320;
+      else if (tplOffCount === allowedOffDays) s += 160;
+
+      for (const wd of days) {
+        const slot = getShiftStartSlot(tplDays[wd.key]);
+        if (!slot) continue;
+        const cfg = effectiveRulesByDay[wd.key]?.[slot];
+        const req = Number(cfg?.cantidad || 0);
+        if (req < 1) continue;
+
+        const cur = countByDaySlot[wd.key]?.[slot] || 0;
+        const adminCur = adminCountByDaySlot[wd.key]?.[slot] || 0;
+        const allowedTags = Array.isArray(cfg?.etiquetas) ? cfg.etiquetas : [];
+        const tagOk = !allowedTags.length || allowedTags.includes(emp.etiqueta);
+
+        if (cur === 0) s += 480;
+        else if (cur < req) s += 260 * (req - cur);
+        else if (cur < req + DIST_MARGIN) s += 20;
+        else s -= 220;
+
+        if (emp.etiqueta === "Administrativo" && adminCur === 0) s += 220;
+        if (tagOk) s += 80;
+        else s -= 90;
+      }
+
+      for (const wd of days) {
+        const sh = normalizeShiftText(tplDays[wd.key] || "OFF");
+        const load = Number(workloadByDay[wd.key] || 0);
+        if (sh !== "OFF") s += load * 1.4 + getTotalHours(sh) * 0.4;
+        else if (load > 16) s -= load * 0.8;
+      }
+
+      // Penalización fuerte para no repetir el mismo ID entre colaboradores
+      if (usedIds.has(tpl.id)) s -= 420;
+      s += ((i * 13 + empIdx * 7 + seed * 19) % 17);
+
+      if (s > bestScore) { bestScore = s; elegido = tpl; }
     }
 
     if (elegido?.id) usedIds.add(elegido.id);
     addCounts(emp, elegido, +1);
-    return { emp, inc, hasManual, tpl: elegido };
-  });
-
-  // Balanceo de cobertura diaria y slots activos respetando OFF predeterminados
-  for (const row of rows) {
-    if (row.hasManual) continue;
-    const defaultOff = normalizeDayKey(row.emp.defaultOffDay || "");
-    const allowedOffDays = 1 + row.inc.incapacidadDias.size + row.inc.vacacionesDias.size + row.inc.solicitudDescanso.size;
-
-    const hasGap = days.some((wd) => {
-      const avail = capacityByDay[wd.key]?.available ?? activeStaff.length;
-      const activeEntries = activeSlotsByDay[wd.key] || [];
-      const reqSum = activeEntries.reduce((a, [, cfg]) => a + Number(cfg.cantidad || 0), 0);
-      const target = Math.min(avail, reqSum || avail);
-      return dayTotalByDay[wd.key] < target;
-    });
-    if (!hasGap) continue;
-
-    addCounts(row.emp, row.tpl, -1);
-    let bestTpl = row.tpl;
-    let bestPenalty = Infinity;
-
-    for (const cand of catalog) {
-      const candDays = getNormalizedTemplateDays(cand);
-      addCounts(row.emp, cand, +1);
-
-      let deficit = 0;
-      for (const wd of days) {
-        const avail = capacityByDay[wd.key]?.available ?? activeStaff.length;
-        const activeEntries = activeSlotsByDay[wd.key] || [];
-        const reqSum = activeEntries.reduce((a, [, cfg]) => a + Number(cfg.cantidad || 0), 0);
-        const target = Math.min(avail, reqSum || avail);
-        deficit += Math.max(0, target - dayTotalByDay[wd.key]);
-      }
-
-      const offMismatch = defaultOff && normalizeShiftText(candDays[defaultOff]) !== "OFF" ? 260 : 0;
-      const offExcess = Math.max(0, countTemplateOffDays(cand) - allowedOffDays) * 140;
-      const penalty = deficit * 1400 + offMismatch + offExcess;
-
-      addCounts(row.emp, cand, -1);
-      if (penalty < bestPenalty) { bestPenalty = penalty; bestTpl = cand; }
-    }
-
-    row.tpl = bestTpl;
-    addCounts(row.emp, row.tpl, +1);
+    rows.push({ emp, inc, hasManual: false, tpl: elegido });
   }
 
   const coberturaPorDia = Object.fromEntries(days.map((d) => [d.key, 0]));
