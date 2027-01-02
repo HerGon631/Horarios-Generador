@@ -1,5 +1,5 @@
 import { parseCSVText, buildTargetWeekSales } from "./csv-mapper.js";
-import { crearSolicitudIncidencia, resolverIncidencia, filtrarIncidenciasActivas } from "./incidencias.js";
+import { crearSolicitudIncidencia, resolverIncidencia } from "./incidencias.js";
 import {
   generateScheduleProposal,
   findBestTemplateForManualDraft,
@@ -9,7 +9,7 @@ import {
   ETIQUETA_ORDER,
   buildWeekDays
 } from "./engine.js";
-import { buildDefaultTemplates46h, parseTemplatesCSV, getTotalHours, evaluateShiftDuration, normalizeShiftText } from "./templates-46h.js";
+import { buildDefaultTemplates46h, parseTemplatesCSV, getTotalHours } from "./templates-46h.js";
 import { buildScheduleDocumentHTML, openSchedulePrintOrPDF, groupByEtiqueta } from "./export.js";
 import {
   saveStaffMember,
@@ -24,16 +24,6 @@ import {
 
 const BASE_DIAS = ["MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO", "LUNES", "MARTES"];
 const PICO_LAPSOS = ["06-09", "09-12", "12-15", "15-18", "18-21", "21-23"];
-
-let distClearLockUntil = 0;
-
-export function shouldAcceptRemoteDistPrefs(remotePrefs = {}) {
-  if (Date.now() < distClearLockUntil) {
-    const remoteTs = Number(remotePrefs?.updatedClientAt || 0);
-    return remoteTs >= distClearLockUntil;
-  }
-  return true;
-}
 
 function defaultSalesWeek() {
   return BASE_DIAS.map((dia) => ({
@@ -89,61 +79,11 @@ function getTemplateSemaphoreClass(tpl) {
   return "";
 }
 
-function buildDaysFromTemplateForStaff(tpl, staffId, days) {
-  const activeInc = filtrarIncidenciasActivas(appState.incidencias || []).filter((i) => i.staffId === staffId);
-  const incDays = new Set();
-  const vacDays = new Set();
-
-  for (const inc of activeInc) {
-    for (const wd of days) {
-      if (wd.iso >= inc.fechaInicio && wd.iso <= (inc.fechaFin || inc.fechaInicio)) {
-        if (inc.tipo === "incapacidad") incDays.add(wd.key);
-        else if (inc.tipo === "vacaciones") vacDays.add(wd.key);
-      }
-    }
-  }
-
-  const out = {};
-  for (const wd of days) {
-    const rawShift = tpl?.dias?.[wd.key] || "OFF";
-    const esOff = normalizeShiftText(rawShift) === "OFF";
-    if (incDays.has(wd.key)) { out[wd.key] = { text: "INC", flag: "neutral" }; continue; }
-    if (vacDays.has(wd.key)) { out[wd.key] = esOff ? { text: "OFF", flag: "off" } : { text: "VAC", flag: "neutral" }; continue; }
-    const ev = evaluateShiftDuration(rawShift, tpl?.descripcion || "");
-    out[wd.key] = { ...ev, colorOverride: tpl?.colorOverride || "" };
-  }
-  return out;
-}
-
-function recalculateCoverageFromAssignments(asignaciones, days) {
-  const coberturaPorDia = Object.fromEntries(days.map((d) => [d.key, 0]));
-  for (const emp of asignaciones || []) {
-    for (const wd of days) {
-      const cell = emp.dias?.[wd.key];
-      if (cell && cell.text !== "OFF" && cell.text !== "INC" && cell.text !== "VAC") {
-        coberturaPorDia[wd.key]++;
-      }
-    }
-  }
-  return coberturaPorDia;
-}
-
-async function persistPrefsSafe(patch, statusEl) {
+async function persistPrefs(patch) {
   const uid = appState.session?.uid;
-  if (!uid) {
-    if (statusEl) statusEl.textContent = "Sin sesión activa para guardar en Firebase.";
-    return false;
-  }
-  try {
-    await saveUserPreferences(uid, appState.areaId, {
-      ...patch,
-      updatedClientAt: Date.now()
-    });
-    return true;
-  } catch (err) {
-    if (statusEl) statusEl.textContent = `Error al guardar en Firebase: ${err.code || err.message}`;
-    return false;
-  }
+  if (!uid) return;
+  const areaId = appState.areaId || appState.session?.areaId || "";
+  await saveUserPreferences(uid, areaId, patch);
 }
 
 export const appState = {
@@ -326,8 +266,8 @@ function renderPersonal(container) {
           <td>${inc.fechaInicio}${inc.fechaFin && inc.fechaFin !== inc.fechaInicio ? ` → ${inc.fechaFin}` : ""}</td>
           <td>${inc.detalle || "-"}</td><td>${inc.estado}</td>
           <td>
-            ${showActions && inc.estado === "pendiente" ? `<button type="button" data-edit-inc="${inc.id}">Editar</button>` : ""}
-            ${showActions && canManageInc ? `<button type="button" data-act="ok" data-id="${inc.id}" data-tipo="${inc.tipo}">${inc.tipo === "incapacidad" ? "Validar" : "Autorizar"}</button>${inc.tipo !== "incapacidad" ? `<button type="button" data-act="no" data-id="${inc.id}" data-tipo="${inc.tipo}">Denegar</button>` : ""}` : ""}
+            ${showActions && inc.estado === "pendiente" ? `<button data-edit-inc="${inc.id}">Editar</button>` : ""}
+            ${showActions && canManageInc ? `<button data-act="ok" data-id="${inc.id}" data-tipo="${inc.tipo}">${inc.tipo === "incapacidad" ? "Validar" : "Autorizar"}</button>${inc.tipo !== "incapacidad" ? `<button data-act="no" data-id="${inc.id}" data-tipo="${inc.tipo}">Denegar</button>` : ""}` : ""}
           </td>
         </tr>`).join("") : `<tr><td colspan="6" class="muted">Sin registros</td></tr>`}
       </tbody>
@@ -351,7 +291,7 @@ function renderPersonal(container) {
         <thead><tr><th>N° Empleado</th><th>Nombre</th><th>Puesto</th><th>Etiqueta</th><th>OFF</th><th>Acciones</th></tr></thead>
         <tbody>${appState.staffList.map((s) => `
           <tr><td><strong>${s.numEmpleado || "-"}</strong></td><td>${s.nombre}</td><td>${s.puesto || "-"}</td><td>${s.etiqueta || "Auxiliar"}</td><td>${s.defaultOffDay || "Auto"}</td>
-          <td><button type="button" data-edit-staff="${s.id}">Editar</button><button type="button" data-del-staff="${s.id}">Eliminar</button></td></tr>`).join("")}
+          <td><button data-edit-staff="${s.id}">Editar</button><button data-del-staff="${s.id}">Eliminar</button></td></tr>`).join("")}
         </tbody>
       </table></div>
     </section>`;
@@ -539,8 +479,8 @@ function renderReglas(container) {
                     </select>
                   </td>
                   <td style="white-space:nowrap;">
-                    ${isEditing ? `<button type="button" class="btn-primary" data-save-tpl="${realIdx}">Guardar</button><button type="button" data-cancel-tpl>Cancelar</button>` : `<button type="button" data-edit-tpl="${realIdx}">Editar</button>`}
-                    ${tpl.docId ? `<button type="button" data-del-tpl="${docId}">Borrar</button>` : ""}
+                    ${isEditing ? `<button class="btn-primary" data-save-tpl="${realIdx}">Guardar</button><button data-cancel-tpl>Cancelar</button>` : `<button data-edit-tpl="${realIdx}">Editar</button>`}
+                    ${tpl.docId ? `<button data-del-tpl="${docId}">Borrar</button>` : ""}
                   </td>
                 </tr>`;
             }).join("")}</tbody>
@@ -563,7 +503,7 @@ function renderReglas(container) {
         Jerarquía fija: <strong>Administrativo &gt; Auxiliar &gt; Apoyo &gt; Capacitación</strong>.
       </p>
       <div class="table-wrap">
-        <table id="dist-table" class="data-table">
+        <table class="data-table">
           <thead>
             <tr>
               <th>Horario</th>
@@ -584,7 +524,7 @@ function renderReglas(container) {
                   }).join("");
                   return `
                     <td style="min-width:118px;vertical-align:top;">
-                      <input type="number" min="0" step="1" inputmode="numeric" data-dist-qty-day="${day}" data-dist-qty-slot="${slot}" value="${cfg.cantidad || 0}" style="width:62px;margin-bottom:4px;padding:4px 6px;" />
+                      <input type="number" min="0" step="1" data-dist-qty-day="${day}" data-dist-qty-slot="${slot}" value="${cfg.cantidad || 0}" style="width:62px;margin-bottom:4px;padding:4px 6px;" />
                       <div style="display:flex;flex-wrap:wrap;gap:2px;">${tagBtns}</div>
                     </td>`;
                 }).join("")}
@@ -624,74 +564,84 @@ function renderReglas(container) {
     appState.yellowMaxConfig = { maxPerDay: maxVal, tolerance: 1 };
   };
 
-  const refreshFooterDay = (day) => {
-    const daySum = Object.values(appState.distributionRules[day] || {})
-      .reduce((a, c) => a + (Number(c?.cantidad) || 0), 0);
-    const footCell = container.querySelector(`tfoot td[data-foot-day="${day}"]`);
-    if (footCell) {
-      const over = daySum > activeStaffCount;
-      footCell.textContent = `${daySum} / ${activeStaffCount}`;
-      footCell.style.background = over ? "#fde8e8" : "";
-      footCell.style.color = over ? "#c62828" : "";
-    }
-  };
-
   const distMsg = container.querySelector("#dist-msg");
   const tplMsg = container.querySelector("#tpl-msg");
 
-  const distTable = container.querySelector("#dist-table");
-  distTable?.addEventListener("change", (e) => {
-    const inp = e.target.closest("input[data-dist-qty-day]");
-    if (!inp) return;
-    syncDistInputsToState();
-    refreshFooterDay(inp.dataset.distQtyDay);
+  container.querySelectorAll("input[data-dist-qty-day]").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      syncDistInputsToState();
+      const day = inp.dataset.distQtyDay;
+      const daySum = Object.values(appState.distributionRules[day] || {})
+        .reduce((a, c) => a + (Number(c?.cantidad) || 0), 0);
+      const footCell = container.querySelector(`tfoot td[data-foot-day="${day}"]`);
+      if (footCell) {
+        const over = daySum > activeStaffCount;
+        footCell.textContent = `${daySum} / ${activeStaffCount}`;
+        footCell.style.background = over ? "#fde8e8" : "";
+        footCell.style.color = over ? "#c62828" : "";
+      }
+    });
   });
 
-  distTable?.addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-dist-day]");
-    if (!btn) return;
-    syncDistInputsToState();
-    const day = btn.dataset.distDay;
-    const slot = btn.dataset.distSlot;
-    const tag = btn.dataset.tag;
-    const prev = appState.distributionRules[day]?.[slot] || { cantidad: 0, etiquetas: [] };
-    const tags = new Set(prev.etiquetas || []);
-    if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
-    appState.distributionRules[day][slot] = { ...prev, etiquetas: Array.from(tags) };
-    btn.classList.toggle("btn-primary", tags.has(tag));
-    persistPrefsSafe({
-      distributionRules: appState.distributionRules,
-      yellowMaxConfig: appState.yellowMaxConfig,
-      distributionRulesVersion: Date.now()
-    }, distMsg);
+  container.querySelectorAll("button[data-dist-day]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      syncDistInputsToState();
+      const day = btn.dataset.distDay;
+      const slot = btn.dataset.distSlot;
+      const tag = btn.dataset.tag;
+      const prev = appState.distributionRules[day]?.[slot] || { cantidad: 0, etiquetas: [] };
+      const tags = new Set(prev.etiquetas || []);
+      if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
+      appState.distributionRules[day][slot] = { ...prev, etiquetas: Array.from(tags) };
+      try {
+        await persistPrefs({
+          distributionRules: appState.distributionRules,
+          yellowMaxConfig: appState.yellowMaxConfig,
+          distributionRulesVersion: Date.now()
+        });
+        renderReglas(container);
+      } catch (err) {
+        if (distMsg) distMsg.textContent = `Error al guardar: ${err.code || err.message}`;
+      }
+    });
   });
 
   container.querySelector("#btn-save-dist").addEventListener("click", async () => {
     syncDistInputsToState();
-    const ok = await persistPrefsSafe({
-      distributionRules: appState.distributionRules,
-      yellowMaxConfig: appState.yellowMaxConfig,
-      distributionRulesVersion: Date.now()
-    }, distMsg);
-    if (ok && distMsg) distMsg.textContent = "Reglas guardadas en Firebase.";
+    try {
+      await persistPrefs({
+        distributionRules: appState.distributionRules,
+        yellowMaxConfig: appState.yellowMaxConfig,
+        distributionRulesVersion: Date.now()
+      });
+      renderReglas(container);
+      if (container.querySelector("#dist-msg")) {
+        container.querySelector("#dist-msg").textContent = "Reglas guardadas en Firebase.";
+      }
+    } catch (err) {
+      if (distMsg) distMsg.textContent = `Error al guardar: ${err.code || err.message}`;
+    }
   });
 
-  container.querySelector("#btn-clear-dist").addEventListener("click", () => {
-    if (!confirm("¿Limpiar todos los cupos y etiquetas de la distribución semanal?")) return;
+  container.querySelector("#btn-clear-dist").addEventListener("click", async () => {
     const emptyRules = Object.fromEntries(
       BASE_DIAS.map((d) => [d, Object.fromEntries(slots.map((s) => [s, { cantidad: 0, etiquetas: [] }]))])
     );
-    distClearLockUntil = Date.now() + 3000;
     appState.distributionRules = emptyRules;
     appState.yellowMaxConfig = { maxPerDay: 0, tolerance: 1 };
-    renderReglas(container);
-    const msgEl = container.querySelector("#dist-msg");
-    if (msgEl) msgEl.textContent = "Distribución limpiada.";
-    persistPrefsSafe({
-      distributionRules: emptyRules,
-      yellowMaxConfig: appState.yellowMaxConfig,
-      distributionRulesVersion: Date.now()
-    }, msgEl);
+    try {
+      await persistPrefs({
+        distributionRules: emptyRules,
+        yellowMaxConfig: appState.yellowMaxConfig,
+        distributionRulesVersion: Date.now()
+      });
+      renderReglas(container);
+      if (container.querySelector("#dist-msg")) {
+        container.querySelector("#dist-msg").textContent = "Distribución limpiada.";
+      }
+    } catch (err) {
+      if (distMsg) distMsg.textContent = `Error al limpiar: ${err.code || err.message}`;
+    }
   });
 
   container.querySelector("#tpl-search").addEventListener("input", (e) => { appState.tplFilter = e.target.value; renderReglas(container); });
@@ -716,7 +666,7 @@ function renderReglas(container) {
     container.querySelectorAll(`input[data-tpl-idx="${idx}"][data-td]`).forEach((inp) => { dias[inp.dataset.td] = inp.value.trim() || "OFF"; });
     try {
       await saveTemplate(appState.areaId, {
-        docId: base.docId || undefined,
+        docId: base.docId || base.id,
         id: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="id"]`).value.trim(),
         descripcion: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="descripcion"]`).value.trim(),
         colorOverride: container.querySelector(`select[data-tpl-idx="${idx}"][data-tf="colorOverride"]`).value,
@@ -775,14 +725,7 @@ function renderHorarios(container) {
       <tbody>${items.map((emp) => `
         <tr>
           <td><strong>${emp.numEmpleado || "-"}</strong></td>
-          <td>
-            <strong>${emp.nombre}</strong><br>
-            ${isPelicano
-              ? `<small class="muted">ID: ${emp.idHorario}</small>`
-              : `<select data-override-staff="${emp.staffId}" style="margin-top:4px;max-width:190px;font-size:0.78rem;">
-                  ${catalog.map((tpl) => `<option value="${tpl.id}" ${tpl.id === emp.idHorario ? "selected" : ""}>${tpl.id}</option>`).join("")}
-                </select>`}
-          </td>
+          <td><strong>${emp.nombre}</strong><br><small class="muted">ID: ${emp.idHorario}</small></td>
           ${days.map((d) => `<td class="shift-cell flag-${emp.dias?.[d.key]?.flag || "off"}">${emp.dias?.[d.key]?.text || "OFF"}</td>`).join("")}
         </tr>`).join("")}
       </tbody>
@@ -848,7 +791,7 @@ function renderHorarios(container) {
     <section class="card">
       <h3>Historial (${appState.historialHorarios.length})</h3>
       <div class="table-wrap"><table class="data-table"><thead><tr><th>Semana</th><th>Rango</th><th>Acciones</th></tr></thead><tbody>${appState.historialHorarios.map((h) => `
-        <tr><td>${h.semanaId}</td><td>${h.meta?.rangoFechas || "-"}</td><td><button type="button" data-load-sched="${h.id}">Cargar</button>${isPelicano ? "" : `<button type="button" data-del-sched="${h.id}">Eliminar</button>`}</td></tr>`).join("")}</tbody></table></div>
+        <tr><td>${h.semanaId}</td><td>${h.meta?.rangoFechas || "-"}</td><td><button data-load-sched="${h.id}">Cargar</button>${isPelicano ? "" : `<button data-del-sched="${h.id}">Eliminar</button>`}</td></tr>`).join("")}</tbody></table></div>
     </section>
     <div id="coverage-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
       <div class="modal-card">
@@ -868,31 +811,6 @@ function renderHorarios(container) {
   container.querySelector("#btn-ver-cobertura")?.addEventListener("click", () => modal?.classList.remove("hidden"));
   container.querySelector("#btn-cerrar-cobertura")?.addEventListener("click", () => modal?.classList.add("hidden"));
   modal?.addEventListener("click", (e) => { if (e.target === modal) modal.classList.add("hidden"); });
-
-  container.querySelectorAll("select[data-override-staff]").forEach((sel) => {
-    sel.addEventListener("change", () => {
-      const staffId = sel.dataset.overrideStaff;
-      const newTplId = sel.value;
-      const tpl = catalog.find((t) => t.id === newTplId);
-      if (!tpl) return;
-      const item = (appState.ultimoResultado.asignaciones || []).find((a) => a.staffId === staffId);
-      if (!item) return;
-
-      item.idHorario = tpl.id;
-      item.dias = buildDaysFromTemplateForStaff(tpl, staffId, days);
-      appState.ultimoResultado.coberturaPorDia = recalculateCoverageFromAssignments(appState.ultimoResultado.asignaciones, days);
-
-      const empMeta = appState.staffList.find((s) => s.id === staffId);
-      const offDay = empMeta?.defaultOffDay || "";
-      const offOk = !offDay || normalizeShiftText(tpl.dias?.[offDay] || "OFF") === "OFF";
-      appState.ultimoResultado.warnings = [
-        ...(appState.ultimoResultado.warnings || []),
-        `Ajuste manual ID: ${item.nombre} -> ${tpl.id}${offOk ? "" : ` (atención: no tiene OFF en ${offDay})`}.`
-      ];
-      if (schedMsg) schedMsg.textContent = `ID actualizado para ${item.nombre}: ${tpl.id}.`;
-      renderHorarios(container);
-    });
-  });
 
   container.querySelector("#week-start")?.addEventListener("change", (e) => {
     appState.weekStartIso = e.target.value;
@@ -935,8 +853,12 @@ function renderHorarios(container) {
     if (!Object.keys(manualDays).length) return;
     appState.draftAssignments[staffId] = manualDays;
     appState.editingDraftStaffId = "";
-    const ok = await persistPrefsSafe({ draftAssignments: appState.draftAssignments }, draftMsg);
-    if (ok) renderHorarios(container);
+    try {
+      await persistPrefs({ draftAssignments: appState.draftAssignments });
+      renderHorarios(container);
+    } catch (err) {
+      if (draftMsg) draftMsg.textContent = `Error al guardar borrador: ${err.code || err.message}`;
+    }
   });
 
   container.querySelector("#btn-cancel-draft")?.addEventListener("click", () => {
@@ -956,8 +878,12 @@ function renderHorarios(container) {
       if (!confirm("¿Eliminar este borrador de Firebase?")) return;
       delete appState.draftAssignments[btn.dataset.rmDraft];
       if (appState.editingDraftStaffId === btn.dataset.rmDraft) appState.editingDraftStaffId = "";
-      const ok = await persistPrefsSafe({ draftAssignments: appState.draftAssignments }, draftMsg);
-      if (ok) renderHorarios(container);
+      try {
+        await persistPrefs({ draftAssignments: appState.draftAssignments });
+        renderHorarios(container);
+      } catch (err) {
+        if (draftMsg) draftMsg.textContent = `Error al eliminar borrador: ${err.code || err.message}`;
+      }
     });
   });
 
@@ -965,8 +891,12 @@ function renderHorarios(container) {
     if (!confirm("¿Borrar todos los borradores guardados en Firebase?")) return;
     appState.draftAssignments = {};
     appState.editingDraftStaffId = "";
-    const ok = await persistPrefsSafe({ draftAssignments: {} }, draftMsg);
-    if (ok) renderHorarios(container);
+    try {
+      await persistPrefs({ draftAssignments: {} });
+      renderHorarios(container);
+    } catch (err) {
+      if (draftMsg) draftMsg.textContent = `Error al borrar borradores: ${err.code || err.message}`;
+    }
   });
 
   container.querySelector("#btn-guardar-sched")?.addEventListener("click", async () => {
