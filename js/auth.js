@@ -60,8 +60,8 @@ async function resolveGestorKey(areaId) {
       const snap = await getDoc(doc(db, "config", docName));
       if (snap.exists()) {
         const data = snap.data() || {};
-        if (data.byArea && data.byArea[areaId]) return String(data.byArea[areaId]);
-        if (data.gestorKey) return String(data.gestorKey);
+        if (data.byArea && data.byArea[areaId]) return String(data.byArea[areaId]).trim();
+        if (data.gestorKey) return String(data.gestorKey).trim();
       }
     } catch {}
   }
@@ -73,17 +73,18 @@ export function loginUser(email, password) {
 }
 
 export async function registerUser({ email, password, areaId, areaNombre, authKey = "" }) {
+  const cleanArea = String(areaId || "").trim();
   const cred = await createUserWithEmailAndPassword(auth, email, password);
-  const expectedKey = await resolveGestorKey(areaId);
+  const expectedKey = await resolveGestorKey(cleanArea);
   const role = authKey && authKey.trim() === expectedKey ? "gestor" : "pelicano";
 
   await setDoc(doc(db, "users", cred.user.uid), {
     email,
     nombre: email.split("@")[0],
     role,
-    areaId,
+    areaId: cleanArea,
     areaNombre,
-    allowedAreas: [areaId],
+    allowedAreas: [cleanArea],
     createdAt: serverTimestamp()
   });
   return { user: cred.user, role };
