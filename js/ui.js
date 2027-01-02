@@ -9,7 +9,12 @@ import {
   ETIQUETA_ORDER,
   buildWeekDays
 } from "./engine.js";
-import { buildDefaultTemplates46h, parseTemplatesCSV, getTotalHours } from "./templates-46h.js";
+import {
+  buildDefaultTemplates46h,
+  parseTemplatesCSV,
+  getTotalHours,
+  is46hCapApplicable
+} from "./templates-46h.js";
 import { buildScheduleDocumentHTML, openSchedulePrintOrPDF, groupByEtiqueta } from "./export.js";
 import {
   saveStaffMember,
@@ -27,9 +32,19 @@ const PICO_LAPSOS = ["06-09", "09-12", "12-15", "15-18", "18-21", "21-23"];
 
 function defaultSalesWeek() {
   return BASE_DIAS.map((dia) => ({
-    dia, importe: 0, unidades: 0, pedidos: 0, ticketPromedio: 0, pesoVenta: 0,
-    horasPico: "", operacionInicio: "06:00", operacionFin: "22:30",
-    servicioInicio: "07:00", servicioFin: "22:00", tiendaInicio: "07:00", tiendaFin: "23:00"
+    dia,
+    importe: 0,
+    unidades: 0,
+    pedidos: 0,
+    ticketPromedio: 0,
+    pesoVenta: 0,
+    horasPico: "",
+    operacionInicio: "06:00",
+    operacionFin: "22:30",
+    servicioInicio: "07:00",
+    servicioFin: "22:00",
+    tiendaInicio: "07:00",
+    tiendaFin: "23:00"
   }));
 }
 
@@ -60,16 +75,11 @@ function calcVacationDaysExcludingOff(inicio, fin, staffId) {
   return { totalDias: diasHabiles + diasOff * 2, diasHabiles, diasOff };
 }
 
-function isDiurnaOrMixtaDiurna(tpl) {
-  const txt = `${tpl?.id || ""} ${tpl?.descripcion || ""}`.toUpperCase().replace(/[_\s]+/g, "-");
-  return txt.includes("DIURNA") || txt.includes("DIURNA-MIXTA") || txt.includes("MIXTA-DIURNA");
-}
-
 function getTemplateSemaphoreClass(tpl) {
   if (tpl.colorOverride === "yellow") return "tpl-yellow";
   if (tpl.colorOverride === "red") return "tpl-red";
   if (tpl.colorOverride === "green") return "";
-  if (!isDiurnaOrMixtaDiurna(tpl)) return "";
+  if (!is46hCapApplicable(tpl?.descripcion || "", tpl?.id || "")) return "";
 
   const activeHours = BASE_DIAS.map((d) => getTotalHours(tpl.dias?.[d] || "OFF")).filter((h) => h > 0);
   if (!activeHours.length) return "";
@@ -88,7 +98,7 @@ async function persistPrefs(patch) {
 
 export const appState = {
   activeView: "ventas",
-  areaId: "la-comer-en-tu-casa",
+  areaId: "",
   session: null,
   weekStartIso: "2026-12-30",
   weekDays: buildWeekDays("2026-12-30"),
@@ -108,10 +118,21 @@ export const appState = {
   editingTplIdx: null,
   variants: [],
   activeVariantIndex: 0,
-  ultimoResultado: { asignaciones: [], coberturaPorDia: {}, capacityByDay: {}, warnings: [], weekDays: buildWeekDays("2026-12-30") },
+  ultimoResultado: {
+    asignaciones: [],
+    coberturaPorDia: {},
+    capacityByDay: {},
+    warnings: [],
+    weekDays: buildWeekDays("2026-12-30")
+  },
   meta: {
-    razonSocial: "", division: "", sucursal: "", departamento: "La Comer en tu Casa",
-    numDepto: "", numSemana: "53", rangoFechas: "2026-12-30 al 2027-01-05"
+    razonSocial: "",
+    division: "",
+    sucursal: "",
+    departamento: "",
+    numDepto: "",
+    numSemana: "",
+    rangoFechas: "2026-12-30 al 2027-01-05"
   }
 };
 
@@ -127,7 +148,13 @@ export function initUI(container, navButtons) {
 }
 
 export function renderView(container) {
-  const views = { ventas: renderVentas, personal: renderPersonal, reglas: renderReglas, horarios: renderHorarios, exportar: renderExportar };
+  const views = {
+    ventas: renderVentas,
+    personal: renderPersonal,
+    reglas: renderReglas,
+    horarios: renderHorarios,
+    exportar: renderExportar
+  };
   (views[appState.activeView] || renderVentas)(container);
 }
 
@@ -159,7 +186,7 @@ function renderVentas(container) {
     </section>
     <section class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-        <h2>Módulos diarios: Venta, Carga de Trabajo y Horarios</h2>
+        <h2>Módulos diarios: Venta, Carga de Trabajo y Ventanas</h2>
         <button id="btn-recalc-pesos" class="btn-primary" type="button">Recalcular carga</button>
       </div>
       <p class="muted">Total semanal estimado: <strong>$${total.toLocaleString("es-MX")}</strong></p>
@@ -168,7 +195,7 @@ function renderVentas(container) {
           <thead>
             <tr>
               <th>Día</th><th>Importe ($)</th><th>Unidades</th><th>Pedidos</th><th>Ticket Prom.</th>
-              <th>Carga %</th><th>Horas Pico</th><th>Operación</th><th>Servicio</th><th>Tienda</th>
+              <th>Carga %</th><th>Horas Pico</th><th>Operación</th><th>Atención</th><th>Negocio</th>
             </tr>
           </thead>
           <tbody>
@@ -198,10 +225,11 @@ function renderVentas(container) {
     </section>`;
 
   container.querySelector("#btn-limpiar-ventas").addEventListener("click", () => {
-    if (!confirm("¿Limpiar todos los datos de ventas y horarios de esta semana?")) return;
+    if (!confirm("¿Limpiar todos los datos de ventas y ventanas de esta semana?")) return;
     appState.salesWeek = defaultSalesWeek();
     renderVentas(container);
   });
+
   container.querySelectorAll("button[data-pico-i]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const i = Number(btn.dataset.picoI);
@@ -221,9 +249,14 @@ function renderVentas(container) {
       const el = container.querySelector(id);
       el.innerHTML = (opt ? `<option value="">-- No usar --</option>` : "") + parsed.headers.map((h) => `<option value="${h}">${h}</option>`).join("");
     };
-    fill("#map-dia", false); fill("#map-importe", false); fill("#map-unidades", true); fill("#map-pedidos", true); fill("#map-tp", true);
+    fill("#map-dia", false);
+    fill("#map-importe", false);
+    fill("#map-unidades", true);
+    fill("#map-pedidos", true);
+    fill("#map-tp", true);
     container.querySelector("#csv-mapper-area").classList.remove("hidden");
   });
+
   container.querySelector("#btn-procesar-csv").addEventListener("click", () => {
     if (!parsed) return;
     const res = buildTargetWeekSales(parsed.rows, {
@@ -236,13 +269,17 @@ function renderVentas(container) {
     appState.salesWeek = res.dias.map((nd) => ({ ...(appState.salesWeek.find((p) => p.dia === nd.dia) || {}), ...nd }));
     renderVentas(container);
   });
+
   container.querySelectorAll("input[data-f]").forEach((el) => {
     el.addEventListener("change", () => {
       const i = Number(el.dataset.i);
       const f = el.dataset.f;
-      appState.salesWeek[i][f] = ["importe", "unidades", "pedidos", "ticketPromedio"].includes(f) ? Number(el.value) || 0 : el.value;
+      appState.salesWeek[i][f] = ["importe", "unidades", "pedidos", "ticketPromedio"].includes(f)
+        ? Number(el.value) || 0
+        : el.value;
     });
   });
+
   container.querySelector("#btn-recalc-pesos").addEventListener("click", () => renderVentas(container));
 }
 
@@ -282,7 +319,7 @@ function renderPersonal(container) {
         <label>Nombre completo: <input id="st-nombre" required /></label>
         <label>Puesto: <input id="st-puesto" /></label>
         <label>Etiqueta: <select id="st-etiqueta"><option>Administrativo</option><option>Auxiliar</option><option>Apoyo</option><option>Capacitación</option></select></label>
-        <label>Descanso predeterminado (OFF): <select id="st-off"><option value="">-- Automático --</option>${BASE_DIAS.map((d) => `<option value="${d}">${d}</option>`).join("")}</select></label>
+        <label>Descanso fijo (OFF): <select id="st-off"><option value="">-- Automático / Rotativo --</option>${BASE_DIAS.map((d) => `<option value="${d}">${d}</option>`).join("")}</select></label>
         <button class="btn-primary" type="submit">Guardar colaborador</button>
       </form>
       <div id="st-msg" class="muted" style="margin-top:8px;"></div>
@@ -290,7 +327,7 @@ function renderPersonal(container) {
       <div class="table-wrap"><table class="data-table">
         <thead><tr><th>N° Empleado</th><th>Nombre</th><th>Puesto</th><th>Etiqueta</th><th>OFF</th><th>Acciones</th></tr></thead>
         <tbody>${appState.staffList.map((s) => `
-          <tr><td><strong>${s.numEmpleado || "-"}</strong></td><td>${s.nombre}</td><td>${s.puesto || "-"}</td><td>${s.etiqueta || "Auxiliar"}</td><td>${s.defaultOffDay || "Auto"}</td>
+          <tr><td><strong>${s.numEmpleado || "-"}</strong></td><td>${s.nombre}</td><td>${s.puesto || "-"}</td><td>${s.etiqueta || "Auxiliar"}</td><td>${s.defaultOffDay || "Rotativo"}</td>
           <td><button data-edit-staff="${s.id}">Editar</button><button data-del-staff="${s.id}">Eliminar</button></td></tr>`).join("")}
         </tbody>
       </table></div>
@@ -375,7 +412,9 @@ function renderPersonal(container) {
     lblHora.classList.toggle("hidden", t !== "horario");
     if (t === "vacaciones") {
       const info = calcVacationDaysExcludingOff(inicioEl.value, finEl.value, staffEl.value);
-      counterEl.textContent = info.diasHabiles + info.diasOff > 0 ? `Hábiles: ${info.diasHabiles} · OFF cruzados: ${info.diasOff} · Total con descanso sumado: ${info.totalDias}` : "";
+      counterEl.textContent = info.diasHabiles + info.diasOff > 0
+        ? `Hábiles: ${info.diasHabiles} · OFF cruzados: ${info.diasOff} · Total con descanso sumado: ${info.totalDias}`
+        : "";
     } else if (t === "incapacidad") {
       const d = calcDaysBetween(inicioEl.value, finEl.value);
       counterEl.textContent = d > 0 ? `Días de incapacidad: ${d}` : "";
@@ -393,7 +432,15 @@ function renderPersonal(container) {
     const det = container.querySelector("#inc-detalle").value.trim();
     try {
       if (editId) await updateIncidencia(editId, { staffId: staffEl.value, tipo: t, fechaInicio: fInicio, fechaFin: fFin, detalle: det });
-      else await crearSolicitudIncidencia({ staffId: staffEl.value, areaId: appState.areaId, tipo: t, fechaInicio: fInicio, fechaFin: fFin, detalle: det, creadoPorUid: appState.session?.uid || "" });
+      else await crearSolicitudIncidencia({
+        staffId: staffEl.value,
+        areaId: appState.areaId,
+        tipo: t,
+        fechaInicio: fInicio,
+        fechaFin: fFin,
+        detalle: det,
+        creadoPorUid: appState.session?.uid || ""
+      });
       e.target.reset();
       container.querySelector("#inc-edit-id").value = "";
       syncIncUI();
@@ -406,7 +453,10 @@ function renderPersonal(container) {
     const inc = appState.incidencias.find((x) => x.id === btn.dataset.editInc);
     if (!inc) return;
     container.querySelector("#inc-edit-id").value = inc.id;
-    staffEl.value = inc.staffId; tipoEl.value = inc.tipo; inicioEl.value = inc.fechaInicio; finEl.value = inc.fechaFin;
+    staffEl.value = inc.staffId;
+    tipoEl.value = inc.tipo;
+    inicioEl.value = inc.fechaInicio;
+    finEl.value = inc.fechaFin;
     container.querySelector("#inc-detalle").value = inc.detalle || "";
     syncIncUI();
   }));
@@ -424,7 +474,9 @@ function renderReglas(container) {
   const catalog = appState.templates46h.length ? appState.templates46h : buildDefaultTemplates46h();
   const slots = extractStartSlots(catalog);
   const filterText = String(appState.tplFilter || "").trim().toLowerCase();
-  const filtered = filterText ? catalog.filter((t) => `${t.id} ${t.descripcion || ""}`.toLowerCase().includes(filterText)) : catalog;
+  const filtered = filterText
+    ? catalog.filter((t) => `${t.id} ${t.descripcion || ""}`.toLowerCase().includes(filterText))
+    : catalog;
   const isOpen = appState.showTemplatesTable !== false;
   const unlockedIdx = appState.editingTplIdx;
   const yellowMax = Number(appState.yellowMaxConfig?.maxPerDay ?? 0);
@@ -434,18 +486,24 @@ function renderReglas(container) {
 
   const activeStaffCount = appState.staffList.filter((e) => e.activo !== false).length;
   const totalsByDay = Object.fromEntries(
-    BASE_DIAS.map((day) => [
-      day,
-      Object.values(rulesByDay[day] || {}).reduce((acc, cfg) => acc + (Number(cfg?.cantidad) >= 1 ? Number(cfg.cantidad) : 0), 0)
-    ])
+    BASE_DIAS.map((day) => {
+      const vals = Object.values(rulesByDay[day] || {});
+      return [
+        day,
+        {
+          min: vals.reduce((acc, cfg) => acc + Number(cfg?.min || 0), 0),
+          max: vals.reduce((acc, cfg) => acc + Number(cfg?.max || 0), 0)
+        }
+      ];
+    })
   );
 
   container.innerHTML = `
     <section class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
         <div>
-          <h2 style="margin:0;">Plantilla de IDs</h2>
-          <p class="muted" style="margin:4px 0 0;">IDs: <strong>${catalog.length}</strong> · Semáforo (&lt; 9h amarillo, &gt; 9h rojo) solo en Diurna y Diurna-Mixta / Mixta-Diurna.</p>
+          <h2 style="margin:0;">Plantilla de IDs de RH</h2>
+          <p class="muted" style="margin:4px 0 0;">IDs: <strong>${catalog.length}</strong> · Tope 46 h netas y semáforo (&lt; 9h amarillo, &gt; 9h rojo) solo en Diurno y Diurno-Mixto.</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <input id="tpl-search" placeholder="Buscar ID..." value="${appState.tplFilter || ""}" style="width:190px;" />
@@ -490,14 +548,14 @@ function renderReglas(container) {
 
     <section class="card">
       <h2>Límite diario de horarios &lt;9h (amarillo)</h2>
-      <p class="muted">Máximo diario aplicable a cada día de la semana (margen fijo de +1 por coincidencias cercanas). Al generar se reportan los días usados.</p>
+      <p class="muted">Máximo diario aplicable para distribuir reducciones (tolerancia fija de ±1h con aviso cuando no haya match exacto).</p>
       <div class="grid-2" style="max-width:420px;">
         <label>Máximo por día: <input id="yellow-max-input" type="number" min="0" step="1" value="${yellowMax}" /></label>
       </div>
     </section>
 
     <section class="card">
-      <h2>Distribución semanal por horario</h2>
+      <h2>Distribución semanal por horario (Mín / Máx)</h2>
       <p class="muted">
         Personal activo: <strong>${activeStaffCount}</strong> ·
         Jerarquía fija: <strong>Administrativo &gt; Auxiliar &gt; Apoyo &gt; Capacitación</strong>.
@@ -515,7 +573,7 @@ function renderReglas(container) {
               <tr>
                 <td><strong>${slot}</strong></td>
                 ${BASE_DIAS.map((day) => {
-                  const cfg = rulesByDay[day]?.[slot] || { cantidad: 0, etiquetas: [] };
+                  const cfg = rulesByDay[day]?.[slot] || { min: 0, max: 0, etiquetas: [] };
                   const activeTags = Array.isArray(cfg.etiquetas) ? cfg.etiquetas : [];
                   const tagBtns = ETIQUETA_ORDER.map((tag) => {
                     const on = activeTags.includes(tag);
@@ -523,8 +581,11 @@ function renderReglas(container) {
                     return `<button type="button" title="${tag}" data-dist-day="${day}" data-dist-slot="${slot}" data-tag="${tag}" class="${on ? "btn-primary" : ""}" style="padding:2px 5px;font-size:0.68rem;">${short}</button>`;
                   }).join("");
                   return `
-                    <td style="min-width:118px;vertical-align:top;">
-                      <input type="number" min="0" step="1" data-dist-qty-day="${day}" data-dist-qty-slot="${slot}" value="${cfg.cantidad || 0}" style="width:62px;margin-bottom:4px;padding:4px 6px;" />
+                    <td style="min-width:132px;vertical-align:top;">
+                      <div style="display:flex;gap:4px;margin-bottom:4px;">
+                        <input type="number" min="0" step="1" title="Mínimo" placeholder="Mín" data-dist-min-day="${day}" data-dist-min-slot="${slot}" value="${cfg.min || 0}" style="width:52px;padding:4px;" />
+                        <input type="number" min="0" step="1" title="Máximo" placeholder="Máx" data-dist-max-day="${day}" data-dist-max-slot="${slot}" value="${cfg.max || 0}" style="width:52px;padding:4px;" />
+                      </div>
                       <div style="display:flex;flex-wrap:wrap;gap:2px;">${tagBtns}</div>
                     </td>`;
                 }).join("")}
@@ -533,11 +594,11 @@ function renderReglas(container) {
           </tbody>
           <tfoot>
             <tr>
-              <td><strong>Cupos / día</strong></td>
+              <td><strong>Cupos (Mín–Máx)</strong></td>
               ${BASE_DIAS.map((day) => {
-                const t = totalsByDay[day] || 0;
-                const over = t > activeStaffCount;
-                return `<td data-foot-day="${day}" style="text-align:center;${over ? "background:#fde8e8;color:#c62828;font-weight:700;" : "font-weight:700;"}">${t} / ${activeStaffCount}</td>`;
+                const t = totalsByDay[day] || { min: 0, max: 0 };
+                const over = t.min > activeStaffCount;
+                return `<td data-foot-day="${day}" style="text-align:center;${over ? "background:#fde8e8;color:#c62828;font-weight:700;" : "font-weight:700;"}">${t.min}–${t.max} / ${activeStaffCount}</td>`;
               }).join("")}
             </tr>
           </tfoot>
@@ -552,34 +613,41 @@ function renderReglas(container) {
 
   const syncDistInputsToState = () => {
     const next = Object.fromEntries(BASE_DIAS.map((d) => [d, {}]));
-    container.querySelectorAll("input[data-dist-qty-day]").forEach((inp) => {
-      const day = inp.dataset.distQtyDay;
-      const slot = inp.dataset.distQtySlot;
-      const qty = Math.max(0, Number(inp.value) || 0);
+    container.querySelectorAll("input[data-dist-min-day]").forEach((minInp) => {
+      const day = minInp.dataset.distMinDay;
+      const slot = minInp.dataset.distMinSlot;
+      const maxInp = container.querySelector(`input[data-dist-max-day="${day}"][data-dist-max-slot="${slot}"]`);
+      const minVal = Math.max(0, Number(minInp.value) || 0);
+      const maxVal = Math.max(minVal, Number(maxInp?.value) || 0);
       const prevTags = appState.distributionRules?.[day]?.[slot]?.etiquetas || [];
-      next[day][slot] = { cantidad: qty, etiquetas: [...prevTags] };
+      next[day][slot] = { min: minVal, max: maxVal, etiquetas: [...prevTags] };
     });
     appState.distributionRules = next;
-    const maxVal = Math.max(0, Number(container.querySelector("#yellow-max-input")?.value) || 0);
-    appState.yellowMaxConfig = { maxPerDay: maxVal, tolerance: 1 };
+    const maxY = Math.max(0, Number(container.querySelector("#yellow-max-input")?.value) || 0);
+    appState.yellowMaxConfig = { maxPerDay: maxY, tolerance: 1 };
+  };
+
+  const updateFooterForDay = (day) => {
+    const vals = Object.values(appState.distributionRules[day] || {});
+    const minSum = vals.reduce((a, c) => a + Number(c?.min || 0), 0);
+    const maxSum = vals.reduce((a, c) => a + Number(c?.max || 0), 0);
+    const footCell = container.querySelector(`tfoot td[data-foot-day="${day}"]`);
+    if (footCell) {
+      const over = minSum > activeStaffCount;
+      footCell.textContent = `${minSum}–${maxSum} / ${activeStaffCount}`;
+      footCell.style.background = over ? "#fde8e8" : "";
+      footCell.style.color = over ? "#c62828" : "";
+    }
   };
 
   const distMsg = container.querySelector("#dist-msg");
   const tplMsg = container.querySelector("#tpl-msg");
 
-  container.querySelectorAll("input[data-dist-qty-day]").forEach((inp) => {
+  container.querySelectorAll("input[data-dist-min-day], input[data-dist-max-day]").forEach((inp) => {
     inp.addEventListener("input", () => {
       syncDistInputsToState();
-      const day = inp.dataset.distQtyDay;
-      const daySum = Object.values(appState.distributionRules[day] || {})
-        .reduce((a, c) => a + (Number(c?.cantidad) || 0), 0);
-      const footCell = container.querySelector(`tfoot td[data-foot-day="${day}"]`);
-      if (footCell) {
-        const over = daySum > activeStaffCount;
-        footCell.textContent = `${daySum} / ${activeStaffCount}`;
-        footCell.style.background = over ? "#fde8e8" : "";
-        footCell.style.color = over ? "#c62828" : "";
-      }
+      const day = inp.dataset.distMinDay || inp.dataset.distMaxDay;
+      if (day) updateFooterForDay(day);
     });
   });
 
@@ -589,7 +657,7 @@ function renderReglas(container) {
       const day = btn.dataset.distDay;
       const slot = btn.dataset.distSlot;
       const tag = btn.dataset.tag;
-      const prev = appState.distributionRules[day]?.[slot] || { cantidad: 0, etiquetas: [] };
+      const prev = appState.distributionRules[day]?.[slot] || { min: 0, max: 0, etiquetas: [] };
       const tags = new Set(prev.etiquetas || []);
       if (tags.has(tag)) tags.delete(tag); else tags.add(tag);
       appState.distributionRules[day][slot] = { ...prev, etiquetas: Array.from(tags) };
@@ -625,7 +693,7 @@ function renderReglas(container) {
 
   container.querySelector("#btn-clear-dist").addEventListener("click", async () => {
     const emptyRules = Object.fromEntries(
-      BASE_DIAS.map((d) => [d, Object.fromEntries(slots.map((s) => [s, { cantidad: 0, etiquetas: [] }]))])
+      BASE_DIAS.map((d) => [d, Object.fromEntries(slots.map((s) => [s, { min: 0, max: 0, etiquetas: [] }]))])
     );
     appState.distributionRules = emptyRules;
     appState.yellowMaxConfig = { maxPerDay: 0, tolerance: 1 };
@@ -644,8 +712,14 @@ function renderReglas(container) {
     }
   });
 
-  container.querySelector("#tpl-search").addEventListener("input", (e) => { appState.tplFilter = e.target.value; renderReglas(container); });
-  container.querySelector("#btn-toggle-tpl").addEventListener("click", () => { appState.showTemplatesTable = !isOpen; renderReglas(container); });
+  container.querySelector("#tpl-search").addEventListener("input", (e) => {
+    appState.tplFilter = e.target.value;
+    renderReglas(container);
+  });
+  container.querySelector("#btn-toggle-tpl").addEventListener("click", () => {
+    appState.showTemplatesTable = !isOpen;
+    renderReglas(container);
+  });
   container.querySelector("#tpl-csv-file").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -657,35 +731,49 @@ function renderReglas(container) {
       if (tplMsg) tplMsg.textContent = `Error cargando CSV: ${err.code || err.message}`;
     }
   });
-  container.querySelectorAll("button[data-edit-tpl]").forEach((btn) => btn.addEventListener("click", () => { appState.editingTplIdx = Number(btn.dataset.editTpl); renderReglas(container); }));
-  container.querySelector("button[data-cancel-tpl]")?.addEventListener("click", () => { appState.editingTplIdx = null; renderReglas(container); });
-  container.querySelectorAll("button[data-save-tpl]").forEach((btn) => btn.addEventListener("click", async () => {
-    const idx = Number(btn.dataset.saveTpl);
-    const base = catalog[idx];
-    const dias = { ...(base.dias || {}) };
-    container.querySelectorAll(`input[data-tpl-idx="${idx}"][data-td]`).forEach((inp) => { dias[inp.dataset.td] = inp.value.trim() || "OFF"; });
-    try {
-      await saveTemplate(appState.areaId, {
-        docId: base.docId || base.id,
-        id: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="id"]`).value.trim(),
-        descripcion: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="descripcion"]`).value.trim(),
-        colorOverride: container.querySelector(`select[data-tpl-idx="${idx}"][data-tf="colorOverride"]`).value,
-        dias
-      });
-      appState.editingTplIdx = null;
+  container.querySelectorAll("button[data-edit-tpl]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      appState.editingTplIdx = Number(btn.dataset.editTpl);
       renderReglas(container);
-    } catch (err) {
-      if (tplMsg) tplMsg.textContent = `Error al guardar ID: ${err.code || err.message}`;
-    }
-  }));
-  container.querySelectorAll("button[data-del-tpl]").forEach((btn) => btn.addEventListener("click", async () => {
-    if (!confirm("¿Eliminar este ID?")) return;
-    try {
-      await deleteTemplate(btn.dataset.delTpl);
-    } catch (err) {
-      if (tplMsg) tplMsg.textContent = `Error al borrar ID: ${err.code || err.message}`;
-    }
-  }));
+    })
+  );
+  container.querySelector("button[data-cancel-tpl]")?.addEventListener("click", () => {
+    appState.editingTplIdx = null;
+    renderReglas(container);
+  });
+  container.querySelectorAll("button[data-save-tpl]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.saveTpl);
+      const base = catalog[idx];
+      const dias = { ...(base.dias || {}) };
+      container.querySelectorAll(`input[data-tpl-idx="${idx}"][data-td]`).forEach((inp) => {
+        dias[inp.dataset.td] = inp.value.trim() || "OFF";
+      });
+      try {
+        await saveTemplate(appState.areaId, {
+          docId: base.docId || base.id,
+          id: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="id"]`).value.trim(),
+          descripcion: container.querySelector(`input[data-tpl-idx="${idx}"][data-tf="descripcion"]`).value.trim(),
+          colorOverride: container.querySelector(`select[data-tpl-idx="${idx}"][data-tf="colorOverride"]`).value,
+          dias
+        });
+        appState.editingTplIdx = null;
+        renderReglas(container);
+      } catch (err) {
+        if (tplMsg) tplMsg.textContent = `Error al guardar ID: ${err.code || err.message}`;
+      }
+    })
+  );
+  container.querySelectorAll("button[data-del-tpl]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!confirm("¿Eliminar este ID?")) return;
+      try {
+        await deleteTemplate(btn.dataset.delTpl);
+      } catch (err) {
+        if (tplMsg) tplMsg.textContent = `Error al borrar ID: ${err.code || err.message}`;
+      }
+    })
+  );
 }
 
 function renderHorarios(container) {
@@ -721,12 +809,23 @@ function renderHorarios(container) {
   const bloques = Array.from(grupos.entries()).map(([etiqueta, items]) => `
     <h3>${etiqueta} (${items.length})</h3>
     <div class="table-wrap"><table class="data-table">
-      <thead><tr><th>N° Emp.</th><th>Colaborador / ID</th>${days.map((d) => `<th>${d.label}</th>`).join("")}</tr></thead>
+      <thead>
+        <tr>
+          <th>N° Emp.</th>
+          <th>Colaborador / ID</th>
+          ${days.map((d) => `<th>${d.label}</th>`).join("")}
+          <th>Hrs netas</th>
+        </tr>
+      </thead>
       <tbody>${items.map((emp) => `
         <tr>
           <td><strong>${emp.numEmpleado || "-"}</strong></td>
-          <td><strong>${emp.nombre}</strong><br><small class="muted">ID: ${emp.idHorario}</small></td>
+          <td>
+            <strong>${emp.nombre}</strong><br>
+            <small class="muted">ID: ${emp.idHorario}${emp.motivoAjuste ? ` · ${emp.motivoAjuste}` : ""}</small>
+          </td>
           ${days.map((d) => `<td class="shift-cell flag-${emp.dias?.[d.key]?.flag || "off"}">${emp.dias?.[d.key]?.text || "OFF"}</td>`).join("")}
+          <td class="shift-cell"><strong>${emp.horasNetasSemana ?? "-"}</strong></td>
         </tr>`).join("")}
       </tbody>
     </table></div>`).join("");
@@ -738,10 +837,11 @@ function renderHorarios(container) {
         <thead><tr><th>Colaborador</th>${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}<th>ID similar</th><th>Acción</th></tr></thead>
         <tbody>${draftEntries.map(([staffId, mDays]) => {
           const match = findBestTemplateForManualDraft(mDays, catalog);
+          const tpl = match?.template || match;
           return `<tr>
             <td><strong>${staffMap[staffId] || staffId}</strong></td>
             ${BASE_DIAS.map((d) => `<td>${mDays[d] || "-"}</td>`).join("")}
-            <td><strong>${match?.id || "SIN_ID"}</strong></td>
+            <td><strong>${tpl?.id || "SIN_ID"}</strong></td>
             <td style="white-space:nowrap;">
               <button type="button" data-edit-draft="${staffId}">Editar</button>
               <button type="button" data-rm-draft="${staffId}">Eliminar</button>
@@ -771,7 +871,7 @@ function renderHorarios(container) {
     </section>
     ${isPelicano ? "" : `
       <section class="card">
-        <h3>Borrador manual (edición por formulario + ID similar)</h3>
+        <h3>Borrador manual (ancla de turnos + ID similar)</h3>
         <div class="grid-2" style="margin-bottom:10px;">
           <label>Colaborador:
             <select id="draft-staff">
@@ -779,7 +879,7 @@ function renderHorarios(container) {
             </select>
           </label>
         </div>
-        <div class="table-wrap"><table class="data-table"><thead><tr>${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}</tr></thead><tbody><tr>${BASE_DIAS.map((d) => `<td><input id="draft-day-${d}" value="${activeDraft[d] || ""}" placeholder="06:00-15:00 o OFF" style="width:105px;" /></td>`).join("")}</tr></tbody></table></div>
+        <div class="table-wrap"><table class="data-table"><thead><tr>${BASE_DIAS.map((d) => `<th>${d.slice(0, 3)}</th>`).join("")}</tr></thead><tbody><tr>${BASE_DIAS.map((d) => `<td><input id="draft-day-${d}" value="${activeDraft[d] || ""}" placeholder="HH:MM-HH:MM o OFF" style="width:110px;" /></td>`).join("")}</tr></tbody></table></div>
         <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
           <button id="btn-save-draft" class="btn-primary" type="button">Guardar borrador</button>
           <button id="btn-cancel-draft" type="button">Limpiar formulario</button>
@@ -901,32 +1001,47 @@ function renderHorarios(container) {
 
   container.querySelector("#btn-guardar-sched")?.addEventListener("click", async () => {
     try {
-      await saveGeneratedSchedule({ semanaId: appState.meta.numSemana || appState.weekStartIso, areaId: appState.areaId, meta: appState.meta, ...appState.ultimoResultado });
+      await saveGeneratedSchedule({
+        semanaId: appState.meta.numSemana || appState.weekStartIso,
+        areaId: appState.areaId,
+        meta: appState.meta,
+        ...appState.ultimoResultado
+      });
       if (schedMsg) schedMsg.textContent = "Guardado en Firebase.";
     } catch (err) {
       if (schedMsg) schedMsg.textContent = `Error al guardar horario: ${err.code || err.message}`;
     }
   });
 
-  container.querySelectorAll("button[data-load-sched]").forEach((btn) => btn.addEventListener("click", () => {
-    const h = appState.historialHorarios.find((x) => x.id === btn.dataset.loadSched);
-    if (!h) return;
-    appState.ultimoResultado = { asignaciones: h.asignaciones || [], coberturaPorDia: h.coberturaPorDia || {}, capacityByDay: h.capacityByDay || {}, warnings: [], weekDays: h.weekDays || appState.weekDays };
-    renderHorarios(container);
-  }));
+  container.querySelectorAll("button[data-load-sched]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const h = appState.historialHorarios.find((x) => x.id === btn.dataset.loadSched);
+      if (!h) return;
+      appState.ultimoResultado = {
+        asignaciones: h.asignaciones || [],
+        coberturaPorDia: h.coberturaPorDia || {},
+        capacityByDay: h.capacityByDay || {},
+        warnings: h.warnings || [],
+        weekDays: h.weekDays || appState.weekDays
+      };
+      renderHorarios(container);
+    })
+  );
 
-  container.querySelectorAll("button[data-del-sched]").forEach((btn) => btn.addEventListener("click", async () => {
-    if (!confirm("¿Eliminar este horario?")) return;
-    try {
-      await deleteSavedSchedule(btn.dataset.delSched);
-    } catch (err) {
-      if (schedMsg) schedMsg.textContent = `Error al eliminar horario: ${err.code || err.message}`;
-    }
-  }));
+  container.querySelectorAll("button[data-del-sched]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!confirm("¿Eliminar este horario?")) return;
+      try {
+        await deleteSavedSchedule(btn.dataset.delSched);
+      } catch (err) {
+        if (schedMsg) schedMsg.textContent = `Error al eliminar horario: ${err.code || err.message}`;
+      }
+    })
+  );
 }
 
 function renderExportar(container) {
-  const deptoFijo = appState.meta.departamento || appState.session?.areaNombre || "La Comer en tu Casa";
+  const deptoFijo = appState.meta.departamento || appState.session?.areaNombre || "";
   appState.meta.departamento = deptoFijo;
   const m = appState.meta;
   const days = appState.ultimoResultado.weekDays?.length ? appState.ultimoResultado.weekDays : appState.weekDays;
@@ -964,10 +1079,21 @@ function renderExportar(container) {
       numDepto: container.querySelector("#m-num-depto").value.trim(),
       numSemana: container.querySelector("#m-semana").value.trim()
     };
-    frame.srcdoc = buildScheduleDocumentHTML({ meta: appState.meta, asignaciones: appState.ultimoResultado.asignaciones, weekDays: days, autoPrint: false });
+    frame.srcdoc = buildScheduleDocumentHTML({
+      meta: appState.meta,
+      asignaciones: appState.ultimoResultado.asignaciones,
+      weekDays: days,
+      autoPrint: false
+    });
   };
   container.querySelectorAll("input:not([disabled])").forEach((inp) => inp.addEventListener("input", updatePreview));
   updatePreview();
-  container.querySelector("#btn-exp-pdf").addEventListener("click", () => { updatePreview(); openSchedulePrintOrPDF({ meta: appState.meta, asignaciones: appState.ultimoResultado.asignaciones, weekDays: days }); });
-  container.querySelector("#btn-print").addEventListener("click", () => { updatePreview(); openSchedulePrintOrPDF({ meta: appState.meta, asignaciones: appState.ultimoResultado.asignaciones, weekDays: days }); });
+  container.querySelector("#btn-exp-pdf").addEventListener("click", () => {
+    updatePreview();
+    openSchedulePrintOrPDF({ meta: appState.meta, asignaciones: appState.ultimoResultado.asignaciones, weekDays: days });
+  });
+  container.querySelector("#btn-print").addEventListener("click", () => {
+    updatePreview();
+    openSchedulePrintOrPDF({ meta: appState.meta, asignaciones: appState.ultimoResultado.asignaciones, weekDays: days });
+  });
 }
